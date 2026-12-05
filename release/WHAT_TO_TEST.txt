@@ -1,0 +1,13 @@
+Please test one normal day and an overnight stay, then a trip between cities if possible.
+
+1. In Capture, enable location capture, allow While Using, then request Always. If iOS postpones the Always prompt, select Always in iPhone Settings. Enable Precise Location.
+2. After setup, return to the Home Screen and use your phone normally. Avoid swiping the app away during the trial.
+3. Check whether stationary city/region time continues, visits complete after departure, and new visits match the expected saved place.
+4. Open a visit. Unassigned visits use Save and assign; assigned visits show Matching radius and Save changes. Check the value after leaving and reopening.
+5. Try Day/Week/Month/Year and historical periods. Recap and Map share the period and Include travel time setting.
+6. Tap grouped map pins and select a member. The crosshair restores the overview with a smooth camera transition.
+7. Compare battery use with your usual day. Report missed stops, wrong geography, duplicate places, app crashes and unusually high battery use.
+
+Report your iOS version, approximate event times, capture permission state and steps to reproduce through TestFlight feedback. Screenshots may expose private location information, so share only what you intend.
+
+Known limits: visits can be delayed; short stops may be missed; capture interruptions and unavailable monitoring can leave gaps; city boundaries and ongoing stays are estimated. Offline lookups may resolve after connectivity returns. A saved-place circle controls matching, not arrival/departure detection.

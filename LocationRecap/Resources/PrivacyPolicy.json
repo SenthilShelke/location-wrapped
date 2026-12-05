@@ -1,0 +1,58 @@
+{
+  "title": "Privacy policy",
+  "appName": "Location Recap",
+  "updated": "November 22, 2026",
+  "contactEmail": null,
+  "sections": [
+    {
+      "heading": "About this beta",
+      "body": "Location Recap is an iPhone beta maintained by Senthil Shelke. It helps you understand time spent at places and in cities or regions. It has no user accounts, advertising, developer-operated cloud sync or developer analytics service."
+    },
+    {
+      "heading": "Information stored on your iPhone",
+      "body": "When you enable capture, the app stores location coordinates and accuracy, timestamps, Apple-detected visits, city and region labels, and estimated time within monitored areas. It also stores saved-place names and tags, matching radii, your assignments, layout preferences and capture diagnostics. History and repair backups are kept in the app’s local storage; the developer does not automatically receive this location history."
+    },
+    {
+      "heading": "Location permissions and background use",
+      "body": "Capture starts when you enable it and grant permission. Always location access lets iOS deliver visits and geography updates while the app is in the background or the phone is locked. Precise Location improves matching. The app uses visit monitoring, moderate-accuracy location readings and low-power area monitoring. You can disable capture in Capture or revoke location permission in iPhone Settings. Previously stored history remains available after capture is disabled."
+    },
+    {
+      "heading": "Apple Maps and location lookups",
+      "body": "Apple receives location coordinates when the app looks up city or region names and searches for nearby place suggestions. Displaying maps also requests map content from Apple. These Apple services may process network and device information under Apple’s own privacy terms. The app does not send your full saved history to a developer-operated server. Map searches and geography resolution need connectivity; recorded history can remain on device while offline."
+    },
+    {
+      "heading": "Storage, retention and deletion",
+      "body": "Local history is retained until you delete the app and its data. Use Delete App in iPhone Settings to remove local app data; Offload App keeps data. iOS device or iCloud backups may include app data depending on your settings, and restoring a backup may restore it. Manage those backups through Apple’s settings. Files use iOS data protection and become available to the app after the first device unlock following a restart."
+    },
+    {
+      "heading": "TestFlight and feedback",
+      "body": "TestFlight is provided by Apple. When you test a beta, Apple automatically collects crash and usage information and shares it with the developer. Depending on how you were invited, this can include your name and email address. Feedback you send is also shared with the developer and used to respond to issues and improve the beta. Screenshots and diagnostics may reveal place names or locations shown on screen; share only what you intend. This information is handled through TestFlight under Apple’s privacy and retention rules. This app adds no separate analytics SDK or advertising identifier collection."
+    },
+    {
+      "heading": "Your choices",
+      "body": "You can decline location access and explore the clearly labeled Sample day and Travel replay without recording real visits. You can stop future capture at any time, change matching assignments and radii, or delete the app and its local data. Changing a saved-place radius changes matching, not Apple’s arrival or departure timestamps."
+    },
+    {
+      "heading": "Estimates and changes",
+      "body": "Visit detection, geography coverage and travel intervals are estimates. iOS delays, unavailable monitoring, poor accuracy, offline lookups and capture interruptions can leave gaps or require corrections. This app is not an emergency or safety service. Material changes to data handling will be reflected in an updated policy and, where needed, new consent."
+    },
+    {
+      "heading": "Contact",
+      "body": "For privacy questions or beta support, use Send Beta Feedback for Location Recap in TestFlight."
+    }
+  ],
+  "links": [
+    {
+      "title": "Apple Privacy Policy",
+      "url": "https://www.apple.com/legal/privacy/"
+    },
+    {
+      "title": "Apple Maps and Privacy",
+      "url": "https://www.apple.com/legal/privacy/data/en/apple-maps/"
+    },
+    {
+      "title": "TestFlight and Privacy",
+      "url": "https://www.apple.com/legal/privacy/data/en/test-flight/"
+    }
+  ]
+}

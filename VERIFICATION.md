@@ -122,3 +122,65 @@ Build output had an informational App Intents metadata warning because this app 
 - PASS: signed installation on a physical iPhone. Verified a fresh high-accuracy location fix and an open 200 m monitored-area interval created by an actual Core Location inside-state callback. Existing visit, event and saved-place arrays are unchanged; original location samples are retained as an identical prefix. The on-device pre-migration backup matches the external pre-install archive byte-for-byte.
 - PASS: replay of the installed archive with its live monitoring session advances monitored-area time by exactly 60 seconds when the window advances one minute without additional readings.
 - Overnight/locked-phone departure, OS exit latency and battery use still need a sustained physical field trial; the initial live confirmation and software tests do not establish those outcomes.
+
+## Visit matching-radius editor · 2026-11-20
+
+- PASS: 41 core tests and unsigned iPhone build. New regressions verify saving an existing place's smaller radius preserves its identity/name/center and current visit's assignment/timestamps, survives JSON round-trip, and rejects invalid radii or an unrelated place without mutations.
+- Assigned editor uses the saved circle center/radius with Save changes; unassigned creation keeps Save and assign. The draft reloads on appearance and assignment identity changes. Additional explanatory note intentionally omitted.
+- PASS: final signed build launched on the connected iPhone. Save/reopen persistence and assignment preservation are covered by core tests; the physical-device slider/save interaction was not driven remotely. No capture algorithm or visit timestamps changed in this UI update.
+
+## TestFlight local preparation · 2026-11-20
+
+- Added original opaque app icon/asset catalog, bundled required-reason privacy manifest, offline in-app privacy policy, static support/privacy pages, beta description, What to Test, reviewer notes and owner handoff.
+- Release identity is com.senthilshelke.LocationRecap / 0.1.0 (1); Debug identity/team remains unchanged. Unsigned Preflight configuration allows local archive checks before paid enrollment. Brand-new installs mark area capture as current without later applying a legacy backfill migration.
+- PASS: 41 core tests. Xcode UI built an optimized unsigned device archive with icon/resources; command-runner asset compilation cannot access its installed CoreSimulator service. Archive validator checks 17 actual packaging properties. All beta-copy fields fit the checked 4,000-character limit and public-page internal links resolve.
+- PASS: simulator policy navigation before capture/permission, bundled text, dark/light rendering and bottom-link scrolling; final light link contrast checked. Home Screen icon visually confirmed. Static HTML source/links validated, not browser-rendered. Details and remaining external steps are recorded in release/VALIDATION.md and release/START_HERE.md.
+- Paid signing/upload, identifier/name availability, public policy hosting, external beta approval and sustained physical-device trials remain outside the local preparation. No credentials or personal device history are bundled.
+
+
+## Stale current visit after independent departure evidence · 2026-11-22
+
+- Current-stop highlighting, live visit totals and map percentages now share independent geography-sample evidence. A valid reading with accuracy at most 100 m disproves presence only when its uncertainty disk is outside max(150 m, visit accuracy + 100 m). Saved-place matching radii and reverse-geocoding success do not control this check.
+- After the first clear away reading, the estimated stay ends at the last supporting reading before it, or arrival if none. Later return readings never revive that open visit. Raw visits, observations, assignments and departure fields are unchanged; a later Apple departure remains authoritative. No synthetic Home visit or travel interval is created.
+- PASS: 45 core tests, including overnight clipping, unsorted samples, noisy/pre-arrival/future/undelivered/invalid fixes, missing supporting evidence, no resurrection on return, and reconciliation of a delayed departure preserving visit identity/assignment.
+- PASS: local replay of the private device snapshot removes the stale cafe's current-stop status, freezes its estimate, and leaves the input history byte-for-byte unchanged. Personal traces are not included in this repository.
+- PASS: Xcode signed iPhone build with the existing Debug identifier. Renewed profile expires November 29, 2026 at 1:08 a.m. Toronto time. Initial physical launch is blocked by iOS requesting developer-certificate trust; on-device launch/UI verification remains pending.
+- The November 20 unsigned TestFlight preflight archive predates this fix. Rebuild the normal distribution scheme for a future upload.
+
+
+## Miscellaneous visit category · 2026-11-22
+
+- Added an optional per-visit Miscellaneous assignment. Old archives decode without a migration; no saved place or matching radius is created. The assignment overrides matching only for the selected visit, clears pending-name alerts/badges and blocks nearby-place suggestions until reassigned.
+- Visits Breakdown combines miscellaneous durations across coordinates, with the existing travel denominator behavior. Geography, raw observations, arrival/departure times and future visits at the same coordinates remain independent. Map saved-place pins exclude the category.
+- PASS: 48 core tests. New regressions cover legacy/new JSON, assignment transitions, future-place matching, badge resolution, combining category time, geography/travel preservation, no map-place allocation and preservation through Apple departure updates.
+- PASS: iOS simulator UI: assignment option visible directly below the map; selecting Miscellaneous hides radius/creation/suggestions, changes the visit title, clears the orange naming alert and decreases badge from 2 to 1. Reopening retains selection; switching to Automatic restores suggestions. The synthetic simulator-only visual fixture was removed from source before the device build. Recap grouping/percentages are verified by core tests; the Recap category row was not visually inspected.
+- PASS: signed build launched on the physical iPhone with the existing identifier. Post-install history preserves all 27 prior visits, 18 saved places and 63 raw observations exactly, including the manual café departure. No personal visit was automatically marked miscellaneous.
+
+
+## Saved-place tags · 2026-11-22
+
+- SavedPlace has optional tags for backward-compatible archives; visits have no tag field. Tags are edited on saved places through Capture or an assigned visit. Changes persist immediately, reuse existing labels and ignore case/whitespace duplicates. Tags apply to all matched past/future visits without changing assignments, matching radii or raw history.
+- Optional Tags Breakdown insight can be added/reordered through Edit layout; existing layouts/defaults stay intact. Tag details list contributing saved places. Tags count each attributed time segment once per tag; labels can overlap, so summed percentages can exceed 100%. Travel changes the denominator but has no tags; miscellaneous/ambiguous/unassigned visits do not inherit place tags. Existing time/geography aggregation remains unchanged.
+- PASS: 52 core tests, including legacy JSON, normalized/deduplicated persistence, retrospective edits, shared/multiple tags, removal, travel denominator, midnight/period clipping, ongoing estimates, duplicate visits and miscellaneous/ambiguity exclusion.
+- PASS: simulator UI using temporary synthetic places: Campus 16m / 100.00%, Studying 6m / 37.50%; Campus detail Library 10m / 62.50%, E7 6m / 37.50%. Added Restaurants in the editor, removed Campus from E7 and verified both selection changes after reopening. The temporary simulator fixture was removed from source before the physical-device build.
+- Bundled privacy policy and generated support/privacy pages now explicitly include locally stored place tags. November 20 preflight archives still predate subsequent app changes and must be rebuilt for distribution.
+- PASS: final signed build launched on the connected iPhone. Post-install snapshot retains all 27 prior visits, 18 saved places and 63 raw observations, with the manual café departure preserved. No personal place was automatically tagged.
+
+
+## TestFlight archive attempt · 2026-11-24
+
+- Owner reports paid Individual membership active on team 23ZW3G3GF4, release App ID/app record created and TestFlight test information saved. Support-site/GitHub repository creation deferred by owner; no website was published.
+- Release now explicitly selects the existing enrolled team. Built a fresh normal-scheme Release archive (0.1.0 build 1) in Xcode containing the latest miscellaneous/tag features and current privacy policy, copied to .release-build/LocationRecap-testflight-0.1.0-1.xcarchive. All 17 packaging checks pass. Restricted CLI codesign trust validation failed, so this does not establish distribution-signing validity.
+- Xcode's App Store Connect validation is blocked: it still identifies the team as a Personal Team not enrolled in the Developer Program. Apple Accounts settings shows the Gmail account and developer team, but the distribution flow has not refreshed the membership. Requested owner sign out/sign back in locally in Xcode to refresh account/2FA. No build has been uploaded or submitted for beta review in this attempt.
+
+- FOLLOW-UP PASS: after the owner refreshed Xcode account sign-in, Apple App Store Connect validation and normal App Store Connect upload both completed for 0.1.0 (1). Only warning: iOS 27 SDK required beginning April 2027. Upload completion was observed in Xcode; processing/tester availability and external beta review are not yet verified.
+
+## Recap and Visits presentation refresh · 2026-12-05
+
+- Replaced Recap's always-visible form sections with a scrolling analytics layout: compact previous/period/next control, travel toggle above insights, proportional visit/travel/missing coverage strip, ranked breakdown bars, expandable time/travel details, and Cities/Regions switching. Shows the first four places / three geographic entries with controls to show all. Existing optional insights, layout preferences, shared period state and synthetic replay remain available. Demo data and calculation explanations now live in the Recap options menu.
+- Visits now groups stops by arrival/departure day and presents individual stops with paired explicit Arrival/Departure labels, duration, current/pending state and direct detail navigation. Full dates remain on cross-day departures; uncertain/current statuses remain qualified. No capture, aggregation, model, archive, bundle-ID or schema changes were made in this refresh.
+- PASS: 52 shared-core XCTest cases, zero failures. Direct Swift typechecking against the iOS simulator SDK passes. CLI asset compilation remains blocked by restricted CoreSimulator access; the normal Xcode UI successfully built and ran the current source in iPhone 17 Pro / iOS 26.5 Simulator.
+- PASS in Simulator: populated and empty Recap layouts; light/dark appearances; two text-size increments; travel toggle; time-details expansion; travel-interval expansion; city/region switching; layout hide/reset; visit rows and arrival/departure presentation. Existing simulator-only sample history was used; no synthetic history was added to the phone or source.
+- Independent finish review identified metric compression at larger text, disclosure target height, an obscured ongoing-estimate qualification and hidden percentage basis. All four fixes were reviewed as resolved (ongoing qualifier verified in source, no active ongoing screenshot). Final captures live under .impeccable/review locally; lower insights were framed by temporarily hiding Summary using the existing simulator layout editor. Largest accessibility categories, VoiceOver, and hardware scroll/gesture polish were not exhaustively verified; simulator drag scrolling was unreliable through the automation surface.
+- PASS: final normal-scheme Debug build installed and Xcode reports Running LocationRecap on the connected physical iPhone. This updates the existing development identifier; TestFlight distribution was not changed. No deletion, container replacement or migration was performed. Personal device history was not exported for this UI task.
+

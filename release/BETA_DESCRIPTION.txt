@@ -1,0 +1,7 @@
+Location Recap helps you understand where your time goes. Review daily, weekly, monthly and yearly breakdowns of recorded visits, saved places, cities and regions. Explore your places on an interactive map, choose nearby Apple Maps suggestions or custom names, and optionally include estimated travel time.
+
+History is stored on your iPhone. There is no account or developer-operated cloud sync. Apple receives coordinates for geography lookups and nearby-place searches. Background capture requires Always location access; Precise Location improves place matching.
+
+This beta estimates time from Apple-detected visits, location readings and monitored areas. Short stops can be missed and arrivals or departures may appear later. Travel is inferred between recorded stops, not a verified route or transport mode. It is not an emergency or safety service.
+
+You can explore Sample day and Travel replay without granting location permission.

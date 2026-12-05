@@ -16,7 +16,7 @@ struct MapDashboard: View {
                 let visits = replay == 1 ? fixture.0 : replay == 2 ? Replay.travel(start: start) : store.data.visits
                 let places = replay == 1 ? fixture.1 : replay == 2 ? [] : store.data.places
                 let window = replay == 0 ? Aggregation.window(containing: selectedDate, grain: grain, now: context.date) : DateInterval(start: start, duration: 86400)
-                let totals = Aggregation.totals(visits: visits, places: places, window: window, includeTravel: includeTravel, ongoingUntil: replay == 0 ? context.date : nil)
+                let totals = Aggregation.totals(visits: visits, places: places, window: window, includeTravel: includeTravel, ongoingUntil: replay == 0 ? context.date : nil, samples: replay == 0 ? (store.data.geographySamples ?? []) : [])
                 VStack(spacing: 0) {
                     VStack(spacing: 12) {
                         Button { choosingPeriod = true } label: {

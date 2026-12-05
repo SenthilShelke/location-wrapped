@@ -299,6 +299,145 @@ final class RecapCoreTests: XCTestCase {
         XCTAssertEqual(new.countries["Canada"], 3600)
         XCTAssertEqual(new.continents["North America"], 3600)
     }
+    func testMiscellaneousIsPerVisitAndPersistsWithoutCreatingAPlace() throws {
+        let place = SavedPlace(name: "Home", latitude: 43.47, longitude: -80.5, radius: 150)
+        var visit = Visit(latitude: place.latitude, longitude: place.longitude, accuracy: 10, arrival: start, departure: start.addingTimeInterval(360), manualPlaceID: place.id)
+        let original = visit
+        VisitAssignment.apply(.miscellaneous, to: &visit)
+        XCTAssertEqual(Matching.place(visit, in: [place]), .miscellaneous)
+        XCTAssertFalse(PendingVisits.needsName(visit, places: [place]))
+        XCTAssertEqual(PendingVisits.count([visit], places: [place]), 0)
+        XCTAssertFalse(PlaceSuggestions.canSuggest(visit, places: [place]))
+        XCTAssertNil(visit.manualPlaceID)
+        XCTAssertEqual(visit.id, original.id)
+        XCTAssertEqual(visit.arrival, original.arrival)
+        XCTAssertEqual(visit.departure, original.departure)
+        XCTAssertEqual(visit.latitude, original.latitude)
+        let decoded = try JSONDecoder().decode(Visit.self, from: JSONEncoder().encode(visit))
+        XCTAssertEqual(VisitAssignment.selection(for: decoded), .miscellaneous)
+        XCTAssertEqual(Matching.place(original, in: [place]), .assigned(place.id))
+        // A different visit at the same coordinate still matches normally.
+        var later = original; later.id = UUID(); later.manualPlaceID = nil
+        XCTAssertEqual(Matching.place(later, in: [place]), .assigned(place.id))
+        // Old archives have no optional category field and must still load.
+        let old = try JSONDecoder().decode(Visit.self, from: JSONEncoder().encode(original))
+        XCTAssertNil(old.isMiscellaneous)
+        XCTAssertEqual(Matching.place(old, in: [place]), .assigned(place.id))
+    }
+    func testMiscellaneousBreakdownPreservesTravelAndGeography() {
+        let geo = Geography(city: "Waterloo", region: "ON", country: "Canada")
+        var first = Visit(latitude: 0, longitude: 0, accuracy: 10, arrival: start, departure: start.addingTimeInterval(360), geography: geo)
+        var second = Visit(latitude: 1, longitude: 1, accuracy: 10, arrival: start.addingTimeInterval(480), departure: start.addingTimeInterval(1080), geography: geo)
+        let window = DateInterval(start: start, duration: 1080)
+        let original = Aggregation.totals(visits: [first, second], places: [], window: window)
+        VisitAssignment.apply(.miscellaneous, to: &first)
+        VisitAssignment.apply(.miscellaneous, to: &second)
+        let off = Aggregation.totals(visits: [first, second], places: [], window: window)
+        let on = Aggregation.totals(visits: [first, second], places: [], window: window, includeTravel: true)
+        XCTAssertEqual(off.places["Miscellaneous"], 960)
+        XCTAssertNil(off.places["No saved place"])
+        XCTAssertEqual(off.tracked, original.tracked)
+        XCTAssertEqual(off.cities, original.cities)
+        XCTAssertEqual(off.regions, original.regions)
+        XCTAssertEqual(off.travel, 120)
+        XCTAssertEqual(on.accounted, 1080)
+        XCTAssertEqual(off.accounted, 960)
+        XCTAssertEqual(off.missing, 0)
+        XCTAssertTrue(on.savedPlaceSeconds.isEmpty) // no category map pin
+        XCTAssertEqual(on.places.values.reduce(0, +) + on.travel, on.accounted)
+        let before = GeographyTimeline.totals(samples: [], window: window, legacyVisits: [first, second], cutover: nil)
+        var automatic = first; VisitAssignment.apply(.automatic, to: &automatic)
+        let after = GeographyTimeline.totals(samples: [], window: window, legacyVisits: [automatic, second], cutover: nil)
+        XCTAssertEqual(before.cities, after.cities)
+    }
+    func testMiscellaneousCanBeReassignedAndSurvivesAppleUpdate() {
+        let place = SavedPlace(name: "Home", latitude: 0, longitude: 0, radius: 150)
+        var visit = Visit(latitude: 0, longitude: 0, accuracy: 10, arrival: start)
+        VisitAssignment.apply(.miscellaneous, to: &visit)
+        var visits = [visit]
+        Reconciliation.ingest(Observation(received: start.addingTimeInterval(500), latitude: 0, longitude: 0, accuracy: 8, arrival: start, departure: start.addingTimeInterval(360), source: "fixture"), into: &visits)
+        XCTAssertEqual(Matching.place(visits[0], in: [place]), .miscellaneous)
+        VisitAssignment.apply(.place(place.id), to: &visits[0])
+        XCTAssertNil(visits[0].isMiscellaneous)
+        XCTAssertEqual(Matching.place(visits[0], in: [place]), .assigned(place.id))
+        VisitAssignment.apply(.miscellaneous, to: &visits[0])
+        VisitAssignment.apply(.automatic, to: &visits[0])
+        XCTAssertEqual(Matching.place(visits[0], in: [place]), .assigned(place.id))
+        XCTAssertTrue(PendingVisits.needsName(visits[0], places: []))
+        VisitAssignment.apply(.miscellaneous, to: &visits[0])
+        VisitAssignment.apply(.unassigned, to: &visits[0])
+        XCTAssertEqual(Matching.place(visits[0], in: [place]), .none)
+        VisitAssignment.apply(.miscellaneous, to: &visits[0])
+        var places: [SavedPlace] = []
+        guard case .saved = PlaceNaming.saveCustom(name: "New place", visitID: visit.id, radius: 150, visits: &visits, places: &places) else { return XCTFail("Could not reassign") }
+        XCTAssertNil(visits[0].isMiscellaneous)
+        XCTAssertEqual(Matching.place(visits[0], in: places), .assigned(places[0].id))
+    }
+    func testSavedPlaceTagsPersistNormalizeAndDecodeLegacyPlaces() throws {
+        var places = [SavedPlace(name: "E7", latitude: 0, longitude: 0, radius: 150), SavedPlace(name: "Library", latitude: 1, longitude: 1, radius: 150)]
+        let original = places[0]
+        let legacy = try JSONDecoder().decode(SavedPlace.self, from: JSONEncoder().encode(original))
+        XCTAssertNil(legacy.tags)
+        XCTAssertTrue(PlaceTags.save([" Campus ", "campus", "  Study   Space  ", ""], placeID: original.id, places: &places))
+        XCTAssertEqual(places[0].tags, ["Campus", "Study Space"])
+        XCTAssertTrue(PlaceTags.save(["CAMPUS", "Restaurants"], placeID: places[1].id, places: &places))
+        XCTAssertEqual(PlaceTags.names(in: places), ["Campus", "Restaurants", "Study Space"])
+        let decoded = try JSONDecoder().decode([SavedPlace].self, from: JSONEncoder().encode(places))
+        XCTAssertEqual(decoded[1].tags, ["Campus", "Restaurants"])
+        XCTAssertEqual(places[0].id, original.id)
+        XCTAssertEqual(places[0].radius, original.radius)
+        XCTAssertEqual(places[0].latitude, original.latitude)
+        XCTAssertFalse(PlaceTags.save(["Lost"], placeID: UUID(), places: &places))
+        PlaceTags.save([], placeID: original.id, places: &places)
+        XCTAssertNil(places[0].tags)
+    }
+    func testTagsApplyRetrospectivelyAcrossPlacesAndTravelDenominator() {
+        var places = [SavedPlace(name: "E7", latitude: 0, longitude: 0, radius: 150), SavedPlace(name: "Library", latitude: 1, longitude: 1, radius: 150)]
+        let visits = [Visit(latitude: 0, longitude: 0, accuracy: 10, arrival: start, departure: start.addingTimeInterval(3600), manualPlaceID: places[0].id), Visit(latitude: 1, longitude: 1, accuracy: 10, arrival: start.addingTimeInterval(4200), departure: start.addingTimeInterval(7800), manualPlaceID: places[1].id)]
+        let window = DateInterval(start: start, duration: 7800)
+        let before = Aggregation.totals(visits: visits, places: places, window: window)
+        XCTAssertTrue(before.tags.isEmpty)
+        PlaceTags.save(["Campus", "Studying"], placeID: places[0].id, places: &places)
+        PlaceTags.save(["campus"], placeID: places[1].id, places: &places)
+        let off = Aggregation.totals(visits: visits, places: places, window: window)
+        let on = Aggregation.totals(visits: visits, places: places, window: window, includeTravel: true)
+        XCTAssertEqual(off.tags["Campus"], 7200)
+        XCTAssertEqual(off.tags["Studying"], 3600)
+        XCTAssertEqual(off.tags, on.tags)
+        XCTAssertEqual(on.accounted, 7800)
+        XCTAssertEqual(off.accounted, 7200)
+        XCTAssertEqual(off.places, before.places)
+        XCTAssertEqual(off.savedPlaceSeconds, before.savedPlaceSeconds)
+        XCTAssertEqual(off.travel, before.travel)
+        XCTAssertEqual(off.cities, before.cities)
+        XCTAssertEqual(visits[0].departure, start.addingTimeInterval(3600))
+        PlaceTags.save([], placeID: places[0].id, places: &places)
+        let removed = Aggregation.totals(visits: visits, places: places, window: window)
+        XCTAssertEqual(removed.tags["Campus"], 3600)
+        XCTAssertNil(removed.tags["Studying"])
+    }
+    func testTagTimeClipsDeduplicatesAndExcludesMiscellaneousAndAmbiguity() {
+        let place = SavedPlace(name: "Campus Cafe", latitude: 0, longitude: 0, radius: 150, tags: ["Campus", "campus", "Restaurants"])
+        let visit = Visit(latitude: 0, longitude: 0, accuracy: 10, arrival: start.addingTimeInterval(-3600), departure: start.addingTimeInterval(3600), manualPlaceID: place.id)
+        let window = DateInterval(start: start, duration: 7200)
+        let totals = Aggregation.totals(visits: [visit, visit], places: [place], window: window)
+        XCTAssertEqual(totals.tags["Campus"], 3600)
+        XCTAssertEqual(totals.tags["Restaurants"], 3600)
+        var misc = visit; VisitAssignment.apply(.miscellaneous, to: &misc)
+        XCTAssertTrue(Aggregation.totals(visits: [misc], places: [place], window: window).tags.isEmpty)
+        var ambiguous = visit; ambiguous.manualPlaceID = nil; ambiguous.accuracy = 500
+        XCTAssertTrue(Aggregation.totals(visits: [ambiguous], places: [place], window: window).tags.isEmpty)
+        var current = visit; current.departure = nil; current.arrival = start
+        let live = Aggregation.totals(visits: [current], places: [place], window: window, ongoingUntil: start.addingTimeInterval(1800))
+        XCTAssertEqual(live.tags["Campus"], 1800)
+        XCTAssertEqual(live.ongoing, 1800)
+    }
+    func testTagsInsightLayoutPreservesExistingChoices() {
+        XCTAssertFalse(InsightCard.defaults.contains(.tags))
+        XCTAssertEqual(InsightCard.decodeLayout("visits,tags,geography"), [.visits, .tags, .geography])
+        XCTAssertEqual(InsightCard.encodeLayout([.tags, .summary]), "tags,summary")
+        XCTAssertEqual(InsightCard.decodeLayout("none"), [])
+    }
     func testPendingVisitBadgeAndResolution() {
         var (visits, places) = Replay.day(start: start)
         XCTAssertFalse(PendingVisits.needsName(visits[0], places: places))
@@ -351,6 +490,66 @@ final class RecapCoreTests: XCTestCase {
         var newer = current; newer.id = UUID(); newer.arrival = start; newer.departure = now
         XCTAssertNil(Aggregation.ongoingVisit(visits: [old, current, newer], now: now))
         XCTAssertEqual(Aggregation.totals(visits: [old, current, newer], places: [], window: DateInterval(start: start, end: now), ongoingUntil: now).ongoing, 0)
+    }
+    func testIndependentAwayReadingStopsLiveEstimateAcrossMidnight() {
+        let arrival = start.addingTimeInterval(-3 * 3600)
+        let visit = Visit(latitude: 43.47, longitude: -80.5, accuracy: 18, arrival: arrival)
+        let now = start.addingTimeInterval(3600)
+        let session = UUID()
+        let here = GeographySample(timestamp: start.addingTimeInterval(-3600), received: start.addingTimeInterval(-3600), latitude: visit.latitude, longitude: visit.longitude, accuracy: 27, session: session)
+        let away = GeographySample(timestamp: start.addingTimeInterval(3000), received: start.addingTimeInterval(3000), latitude: 43.51, longitude: -80.5, accuracy: 8, session: session)
+        let samples = [away, here] // storage ordering does not affect evidence
+        XCTAssertNil(Aggregation.ongoingVisit(visits: [visit], now: now, samples: samples))
+        XCTAssertEqual(Aggregation.departureEvidence(for: visit, samples: samples, now: now), away.timestamp)
+        let yesterday = Aggregation.totals(visits: [visit], places: [], window: DateInterval(start: arrival, end: start), ongoingUntil: now, samples: samples)
+        let today = Aggregation.totals(visits: [visit], places: [], window: DateInterval(start: start, end: now), ongoingUntil: now, samples: samples)
+        XCTAssertEqual(yesterday.ongoing, 7200)
+        XCTAssertEqual(today.tracked, 0)
+        XCTAssertEqual(today.missing, 3600)
+        XCTAssertNil(visit.departure)
+        XCTAssertEqual(visit.arrival, arrival)
+        // No return reading can resurrect the original open visit.
+        var returned = here; returned.timestamp = now; returned.received = now
+        XCTAssertNil(Aggregation.ongoingVisit(visits: [visit], now: now, samples: samples + [returned]))
+        XCTAssertEqual(Aggregation.estimatedVisitEnd(for: visit, samples: samples + [returned], now: now), here.timestamp)
+    }
+    func testAwayEvidenceRejectsNoiseAndIgnoresPreArrivalAndFutureFixes() {
+        let visit = Visit(latitude: 43.47, longitude: -80.5, accuracy: 18, arrival: start)
+        let now = start.addingTimeInterval(3600)
+        let near = GeographySample(timestamp: start.addingTimeInterval(60), received: start.addingTimeInterval(60), latitude: 43.471, longitude: -80.5, accuracy: 100, session: UUID())
+        var poor = near; poor.latitude += 0.1; poor.accuracy = 101
+        var old = poor; old.accuracy = 8; old.timestamp = start.addingTimeInterval(-1)
+        var future = old; future.timestamp = now.addingTimeInterval(60)
+        var undelivered = old; undelivered.timestamp = start.addingTimeInterval(60); undelivered.received = now.addingTimeInterval(60)
+        var invalid = old; invalid.timestamp = start.addingTimeInterval(60); invalid.latitude = .nan
+        let samples = [near, poor, old, future, undelivered, invalid]
+        XCTAssertEqual(Aggregation.ongoingVisit(visits: [visit], now: now, samples: samples)?.id, visit.id)
+        XCTAssertEqual(Aggregation.estimatedVisitEnd(for: visit, samples: samples, now: now), now)
+    }
+    func testAwayWithoutSupportingFixDoesNotInventVisitDuration() {
+        let visit = Visit(latitude: 43.47, longitude: -80.5, accuracy: 18, arrival: start)
+        let now = start.addingTimeInterval(3600)
+        let away = GeographySample(timestamp: now, received: now, latitude: 43.51, longitude: -80.5, accuracy: 8, session: UUID())
+        let totals = Aggregation.totals(visits: [visit], places: [], window: DateInterval(start: start, end: now), includeTravel: true, ongoingUntil: now, samples: [away])
+        XCTAssertEqual(totals.tracked, 0)
+        XCTAssertEqual(totals.travel, 0) // an away fix is not a confirmed travel interval
+        XCTAssertEqual(totals.missing, 3600)
+        XCTAssertNil(visit.departure)
+    }
+    func testDelayedAppleDepartureOverridesIndependentEstimate() {
+        let place = SavedPlace(name: "Cafe", latitude: 43.47, longitude: -80.5, radius: 150)
+        var visits = [Visit(latitude: place.latitude, longitude: place.longitude, accuracy: 18, arrival: start, manualPlaceID: place.id)]
+        let now = start.addingTimeInterval(7200)
+        let away = GeographySample(timestamp: start.addingTimeInterval(3600), received: start.addingTimeInterval(3600), latitude: 43.51, longitude: -80.5, accuracy: 8, session: UUID())
+        let id = visits[0].id
+        Reconciliation.ingest(Observation(received: now, latitude: place.latitude, longitude: place.longitude, accuracy: 18, arrival: start, departure: start.addingTimeInterval(3000), source: "fixture"), into: &visits)
+        let totals = Aggregation.totals(visits: visits, places: [place], window: DateInterval(start: start, end: now), ongoingUntil: now, samples: [away])
+        XCTAssertEqual(totals.tracked, 3000)
+        XCTAssertEqual(totals.ongoing, 0)
+        XCTAssertEqual(visits[0].id, id)
+        XCTAssertEqual(visits[0].manualPlaceID, place.id)
+        var home = visits[0]; home.id = UUID(); home.arrival = start.addingTimeInterval(4000); home.departure = nil
+        XCTAssertEqual(Aggregation.ongoingVisit(visits: visits + [home], now: now, samples: [away])?.id, home.id)
     }
     func testCoordinateCorrectionCompletesVisitAndPreservesAssignment() {
         let place = UUID()
@@ -503,6 +702,37 @@ final class RecapCoreTests: XCTestCase {
         XCTAssertEqual(PlaceNaming.saveCustom(name: "New place", visitID: visits[0].id, radius: 150, visits: &visits, places: &places), .saved(places.last!.id))
         XCTAssertEqual(places.count, 2)
         XCTAssertEqual(visits[0].manualPlaceID, places[1].id)
+    }
+    func testSavingRadiusUpdatesExistingPlaceAndKeepsCurrentVisitAssigned() throws {
+        let place = SavedPlace(name: "Home", latitude: 43.47, longitude: -80.5, radius: 150)
+        var places = [place]
+        var visits = [Visit(latitude: 43.4708, longitude: -80.5, accuracy: 10, arrival: start, departure: start.addingTimeInterval(3600))]
+        let original = visits[0]
+        XCTAssertEqual(Matching.place(original, in: places), .assigned(place.id))
+        XCTAssertTrue(PlaceNaming.saveRadius(25, placeID: place.id, visitID: original.id, visits: &visits, places: &places))
+        XCTAssertEqual(places.count, 1)
+        XCTAssertEqual(places[0].id, place.id)
+        XCTAssertEqual(places[0].name, place.name)
+        XCTAssertEqual(places[0].latitude, place.latitude)
+        XCTAssertEqual(places[0].longitude, place.longitude)
+        XCTAssertEqual(places[0].radius, 25)
+        XCTAssertEqual(visits[0].arrival, original.arrival)
+        XCTAssertEqual(visits[0].departure, original.departure)
+        XCTAssertEqual(Matching.place(visits[0], in: places), .assigned(place.id))
+        let decoded = try JSONDecoder().decode([SavedPlace].self, from: JSONEncoder().encode(places))
+        XCTAssertEqual(decoded[0].radius, 25)
+    }
+    func testSavingRadiusRejectsInvalidDraftAndUnrelatedPlace() {
+        let place = SavedPlace(name: "Home", latitude: 43.47, longitude: -80.5, radius: 150)
+        let other = SavedPlace(name: "Work", latitude: 43.64, longitude: -79.38, radius: 150)
+        var places = [place, other]
+        var visits = [Visit(latitude: place.latitude, longitude: place.longitude, accuracy: 10, arrival: start)]
+        for value in [Double.nan, .infinity, 0, 1001] {
+            XCTAssertFalse(PlaceNaming.saveRadius(value, placeID: place.id, visitID: visits[0].id, visits: &visits, places: &places))
+        }
+        XCTAssertFalse(PlaceNaming.saveRadius(200, placeID: other.id, visitID: visits[0].id, visits: &visits, places: &places))
+        XCTAssertEqual(places.map(\.radius), [150, 150])
+        XCTAssertNil(visits[0].manualPlaceID)
     }
     func testDuplicatePlaceRepairPreservesTimeAndRedirectsAssignments() {
         var visits = Replay.day(start: start).0

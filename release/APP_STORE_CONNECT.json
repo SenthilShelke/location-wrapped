@@ -1,0 +1,20 @@
+{
+  "platform": "iOS",
+  "appName": "Location Recap",
+  "primaryLanguage": "English (Canada)",
+  "bundleID": "com.senthilshelke.LocationRecap",
+  "sku": "location-recap-ios",
+  "version": "0.1.0",
+  "initialBuildNumber": "1",
+  "minimumOS": "17.0",
+  "suggestedPrimaryCategory": "Lifestyle",
+  "testerGroup": "Friends beta",
+  "feedbackEmail": null,
+  "reviewContactFirstName": null,
+  "reviewContactLastName": null,
+  "reviewContactPhone": null,
+  "reviewContactEmail": null,
+  "privacyPolicyURL": null,
+  "supportURL": null,
+  "status": "Version 0.1.0 build 1 uploaded through Xcode App Store Connect distribution after Apple validation. Owner supplied TestFlight contact/test information directly in App Store Connect; local null contact fields remain unspecified here. Processing/tester groups/external beta review not yet verified; public policy hosting deferred."
+}

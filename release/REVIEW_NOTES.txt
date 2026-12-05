@@ -1,0 +1,21 @@
+No login, subscription, payment, developer-operated backend or demo account is required.
+
+Review without waiting for real visits:
+- Open Recap, then Data > Sample day. This is explicitly synthetic and does not write to personal history.
+- Check Visits Breakdown, Geography Breakdown and the Map tab. Sample day includes 2 hours at Gym and 6 hours without a saved place; Gym is 25% of visit time.
+- Data > Travel replay demonstrates inferred travel. The sample period is fixed at 24 hours.
+- Switch back to My iPhone for real capture. A fresh installation intentionally contains no personal location history.
+
+Real capture and background-location justification:
+- In Capture, choose Enable capture / request Always. Allow While Using first, then use the same control to request Always. iOS may defer the upgrade; the Open app Settings link allows choosing Always manually. Precise Location improves matching. Declining permission leaves sample exploration available.
+- Background location is central to the app's purpose: recording stops and estimating time in cities/regions while the phone is locked or the user switches apps. The app uses public Core Location visit monitoring, moderate-accuracy distance-filtered samples, significant-change monitoring and a single small monitored location area. It does not use a polling timer or navigation-grade accuracy.
+- City time can continue during quiet stationary periods after an actual inside-area confirmation. Exit events/new readings update it. GPS/region timing and administrative-boundary attribution remain approximate.
+- Apple determines visit arrival/departure events; a physical stop may take time to appear, especially a completed departure. No minimum detection time is promised.
+
+Privacy and controls:
+- Capture can be disabled in the app, and location permission can be revoked in iPhone Settings.
+- Capture > About > Privacy policy is available offline and without location permission.
+- Visit history, geography samples, saved names and diagnostics stay in the app's local storage. Apple Maps/geocoding receive coordinates for requested map/place/geography services. There is no advertising, developer analytics SDK or location-history upload to a developer server.
+- TestFlight feedback/crash reporting is provided separately by Apple. Full local history is not submitted automatically.
+
+Four tabs: Recap, Visits, Map, Capture. No restricted hardware, accessory, location spoofing or special test account is needed. The app requires iOS 17 or newer.

@@ -4,3 +4,14 @@ DerivedData/
 xcuserdata/
 *.xcuserstate
 .swiftpm/
+
+.release-build/
+*.xcarchive
+*.ipa
+*.xcappdata
+__pycache__/
+
+# Local design review captures and transient tooling state
+.impeccable/review/
+.impeccable/mocks/
+.impeccable/questions/

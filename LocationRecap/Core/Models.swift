@@ -48,6 +48,7 @@ struct Visit: Codable, Identifiable {
     var geography: Geography?
     var manualPlaceID: UUID?
     var manualUnassigned = false
+    var isMiscellaneous: Bool?
 }
 struct SavedPlace: Codable, Identifiable {
     var id = UUID()
@@ -56,8 +57,24 @@ struct SavedPlace: Codable, Identifiable {
     var longitude: Double
     var radius: Double
     var applePlaceID: String?
+    var tags: [String]?
 }
-enum PlaceMatch: Equatable { case assigned(UUID), ambiguous, none }
+enum VisitAssignment: Hashable {
+    case automatic, unassigned, miscellaneous, place(UUID)
+    static func selection(for visit: Visit) -> Self {
+        if visit.isMiscellaneous == true { return .miscellaneous }
+        if visit.manualUnassigned { return .unassigned }
+        if let id = visit.manualPlaceID { return .place(id) }
+        return .automatic
+    }
+    static func apply(_ selection: Self, to visit: inout Visit) {
+        visit.isMiscellaneous = selection == .miscellaneous ? true : nil
+        visit.manualUnassigned = selection == .unassigned
+        if case .place(let id) = selection { visit.manualPlaceID = id }
+        else { visit.manualPlaceID = nil }
+    }
+}
+enum PlaceMatch: Equatable { case assigned(UUID), ambiguous, none, miscellaneous }
 enum Matching {
     static func distance(_ a: Double, _ b: Double, _ c: Double, _ d: Double) -> Double {
         let p = Double.pi / 180
@@ -65,6 +82,7 @@ enum Matching {
         return 6_371_000 * 2 * atan2(sqrt(x), sqrt(max(0, 1-x)))
     }
     static func place(_ visit: Visit, in places: [SavedPlace]) -> PlaceMatch {
+        if visit.isMiscellaneous == true { return .miscellaneous }
         if visit.manualUnassigned { return .none }
         if let id = visit.manualPlaceID { return .assigned(id) }
         guard visit.accuracy >= 0 else { return .ambiguous }
@@ -132,6 +150,7 @@ struct Totals {
     var countries: [String: TimeInterval] = [:]
     var continents: [String: TimeInterval] = [:]
     var places: [String: TimeInterval] = [:]
+    var tags: [String: TimeInterval] = [:]
     var savedPlaceSeconds: [UUID: TimeInterval] = [:]
     var savedPlaceVisitIDs: [UUID: Set<UUID>] = [:]
     var travel: TimeInterval = 0
@@ -205,17 +224,48 @@ enum Aggregation {
         }
         return result
     }
-    static func ongoingVisit(visits: [Visit], now: Date) -> Visit? {
+    static func ongoingVisit(visits: [Visit], now: Date, samples: [GeographySample] = []) -> Visit? {
         let eligible = visits.filter { ($0.arrival ?? .distantFuture) <= now }
         guard let latest = eligible.compactMap(\.arrival).max(),
               !eligible.contains(where: { $0.arrival == latest && $0.departure != nil }) else { return nil }
-        return eligible.first { $0.arrival == latest && $0.departure == nil }
+        guard let visit = eligible.first(where: { $0.arrival == latest && $0.departure == nil }),
+              departureEvidence(for: visit, samples: samples, now: now) == nil else { return nil }
+        return visit
     }
-    static func totals(visits: [Visit], places: [SavedPlace], window: DateInterval, includeTravel: Bool = false, ongoingUntil: Date? = nil) -> Totals {
+    // Independent readings can disprove a live visit without supplying Apple's
+    // departure timestamp. Ignore noisy/invalid fixes and use an uncertainty
+    // margin, not a saved-place circle (which is only an assignment rule).
+    private static func visitReadings(_ visit: Visit, samples: [GeographySample], now: Date) -> [GeographySample] {
+        guard let arrival = visit.arrival, visit.accuracy.isFinite, visit.accuracy >= 0,
+              visit.latitude.isFinite, visit.longitude.isFinite,
+              (-90...90).contains(visit.latitude), (-180...180).contains(visit.longitude) else { return [] }
+        return samples.filter {
+            $0.timestamp >= arrival && $0.timestamp <= now && $0.received <= now &&
+            $0.accuracy.isFinite && $0.accuracy >= 0 && $0.accuracy <= 100 &&
+            $0.latitude.isFinite && $0.longitude.isFinite &&
+            (-90...90).contains($0.latitude) && (-180...180).contains($0.longitude)
+        }.sorted { $0.timestamp < $1.timestamp }
+    }
+    static func departureEvidence(for visit: Visit, samples: [GeographySample], now: Date) -> Date? {
+        let radius = max(150, visit.accuracy + 100)
+        return visitReadings(visit, samples: samples, now: now).first {
+            Matching.distance(visit.latitude, visit.longitude, $0.latitude, $0.longitude) - $0.accuracy > radius
+        }?.timestamp
+    }
+    static func estimatedVisitEnd(for visit: Visit, samples: [GeographySample], now: Date) -> Date {
+        guard let away = departureEvidence(for: visit, samples: samples, now: now) else { return now }
+        let radius = max(150, visit.accuracy + 100)
+        // The interval between the last supporting fix and the away fix is
+        // unknown. Never fabricate a departure or resume this visit on return.
+        return visitReadings(visit, samples: samples, now: now).last {
+            $0.timestamp < away && Matching.distance(visit.latitude, visit.longitude, $0.latitude, $0.longitude) + $0.accuracy <= radius
+        }?.timestamp ?? visit.arrival ?? now
+    }
+    static func totals(visits: [Visit], places: [SavedPlace], window: DateInterval, includeTravel: Bool = false, ongoingUntil: Date? = nil, samples: [GeographySample] = []) -> Totals {
         var input = visits
         var ongoingID: UUID?
         if let now = ongoingUntil, let open = ongoingVisit(visits: visits, now: now), let index = input.firstIndex(where: { $0.id == open.id }), now > open.arrival! {
-            input[index].departure = now
+            input[index].departure = estimatedVisitEnd(for: open, samples: samples, now: now)
             ongoingID = open.id
         }
         let usable = input.filter { v in
@@ -227,6 +277,7 @@ enum Aggregation {
         result.includesTravel = includeTravel
         result.travel = travelIntervals(visits: visits, window: window).reduce(0) { $0 + $1.duration }
         guard edges.count > 1 else { return result }
+        let tagNames = Dictionary(uniqueKeysWithValues: PlaceTags.names(in: places).map { (PlaceNaming.key($0), $0) })
         for i in 0..<(edges.count-1) {
             let a = edges[i], b = edges[i+1]
             let active = usable.filter { $0.arrival! < b && $0.departure! > a }
@@ -240,6 +291,7 @@ enum Aggregation {
             let region = consensus(active.map { $0.geography?.regionKey ?? "Unknown geography" })
             let place = consensus(active.map { v in
                 switch Matching.place(v, in: places) {
+                case .miscellaneous: return "Miscellaneous"
                 case .none: return "No saved place"
                 case .ambiguous: return "Ambiguous place"
                 case .assigned(let id): return places.first(where: { $0.id == id })?.name ?? "Unknown place"
@@ -257,6 +309,11 @@ enum Aggregation {
             if assignedIDs.count == active.count, Set(assignedIDs).count == 1, let id = assignedIDs.first {
                 result.savedPlaceSeconds[id, default: 0] += seconds
                 result.savedPlaceVisitIDs[id, default: []].formUnion(active.map(\.id))
+                if let saved = places.first(where: { $0.id == id }) {
+                    for tag in Set((saved.tags ?? []).map { PlaceNaming.key($0) }) {
+                        if let name = tagNames[tag] { result.tags[name, default: 0] += seconds }
+                    }
+                }
             }
             if isOngoing { result.ongoingPlaces.insert(place) }
         }
@@ -293,7 +350,7 @@ struct PlaceSuggestion: Identifiable {
 }
 enum PlaceSuggestions {
     static func canSuggest(_ visit: Visit, places: [SavedPlace]) -> Bool {
-        guard visit.manualPlaceID == nil, !visit.manualUnassigned else { return false }
+        guard visit.manualPlaceID == nil, !visit.manualUnassigned, visit.isMiscellaneous != true else { return false }
         if case .assigned = Matching.place(visit, in: places) { return false }
         return true
     }
@@ -311,6 +368,7 @@ enum PlaceSuggestions {
         }
         visits[index].manualPlaceID = place.id
         visits[index].manualUnassigned = false
+        visits[index].isMiscellaneous = nil
         return true
     }
 }
@@ -476,7 +534,7 @@ struct Archive: Codable {
 }
 
 enum InsightCard: String, CaseIterable, Identifiable {
-    case summary, visits, geography, countries, continents
+    case summary, visits, geography, countries, continents, tags
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -485,6 +543,7 @@ enum InsightCard: String, CaseIterable, Identifiable {
         case .geography: return "Geography Breakdown"
         case .countries: return "Country Breakdown"
         case .continents: return "Continent Breakdown"
+        case .tags: return "Tags Breakdown"
         }
     }
     static let defaults: [InsightCard] = [.summary, .visits, .geography]
@@ -505,7 +564,7 @@ enum InsightCard: String, CaseIterable, Identifiable {
 enum PendingVisits {
     static func needsName(_ visit: Visit, places: [SavedPlace]) -> Bool {
         // Explicitly choosing "No saved place" is a completed user decision.
-        if visit.manualUnassigned { return false }
+        if visit.manualUnassigned || visit.isMiscellaneous == true { return false }
         if case .assigned(let id) = Matching.place(visit, in: places),
            let place = places.first(where: { $0.id == id }),
            !place.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return false }
@@ -516,8 +575,43 @@ enum PendingVisits {
     }
 }
 
+enum PlaceTags {
+    static func cleaned(_ values: [String]) -> [String] {
+        var seen = Set<String>()
+        return values.compactMap { value in
+            let name = value.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+            let key = PlaceNaming.key(name)
+            guard !key.isEmpty, seen.insert(key).inserted else { return nil }
+            return name
+        }.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+    static func names(in places: [SavedPlace]) -> [String] {
+        cleaned(places.flatMap { $0.tags ?? [] })
+    }
+    @discardableResult static func save(_ tags: [String], placeID: UUID, places: inout [SavedPlace]) -> Bool {
+        guard let index = places.firstIndex(where: { $0.id == placeID }) else { return false }
+        let existing = Dictionary(uniqueKeysWithValues: names(in: places).map { (PlaceNaming.key($0), $0) })
+        let values = cleaned(tags).map { existing[PlaceNaming.key($0)] ?? $0 }
+        places[index].tags = values.isEmpty ? nil : values
+        return true
+    }
+}
+
 enum CustomPlaceResult: Equatable { case saved(UUID), duplicate(UUID), invalid }
 enum PlaceNaming {
+    @discardableResult static func saveRadius(_ radius: Double, placeID: UUID, visitID: UUID, visits: inout [Visit], places: inout [SavedPlace]) -> Bool {
+        guard radius.isFinite, (25...1000).contains(radius),
+              let p = places.firstIndex(where: { $0.id == placeID }),
+              let v = visits.firstIndex(where: { $0.id == visitID }),
+              Matching.place(visits[v], in: places) == .assigned(placeID) else { return false }
+        places[p].radius = radius
+        // Saving the place for this visit confirms its existing assignment,
+        // even if the smaller circle would no longer auto-match the old fix.
+        visits[v].manualPlaceID = placeID
+        visits[v].manualUnassigned = false
+        visits[v].isMiscellaneous = nil
+        return true
+    }
     static func key(_ name: String) -> String {
         name.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: Locale(identifier: "en_US_POSIX"))
             .split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
@@ -531,6 +625,7 @@ enum PlaceNaming {
         places.append(place)
         visits[i].manualPlaceID = place.id
         visits[i].manualUnassigned = false
+        visits[i].isMiscellaneous = nil
         return .saved(place.id)
     }
     static func repair(_ archive: inout Archive) {
@@ -548,7 +643,10 @@ enum PlaceNaming {
             var canonical = group[0]
             for place in group.dropFirst() where references[place.id, default: 0] > references[canonical.id, default: 0] { canonical = place }
             if canonical.applePlaceID == nil { canonical.applePlaceID = group.compactMap(\.applePlaceID).first }
-            places.append(canonical)
+            var merged = canonical
+            let mergedTags = PlaceTags.cleaned(group.flatMap { $0.tags ?? [] })
+            merged.tags = mergedTags.isEmpty ? nil : mergedTags
+            places.append(merged)
             for place in group where place.id != canonical.id {
                 redirects[place.id] = canonical.id
                 originals.append(place)

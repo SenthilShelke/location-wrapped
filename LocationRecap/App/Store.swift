@@ -66,6 +66,9 @@ struct AppleGeocoder: VisitGeocoder {
                     data.stationaryStays?[i].end = data.stationaryStays?[i].confirmed
                 }
                 persist()
+            } else {
+                // New installations have no old gaps to repair on a later launch.
+                data.geographyAreaVersion = 1
             }
         } catch { persistenceError = "Could not read history: \(error.localizedDescription). Capture is paused to protect the file." }
         manager.delegate = self
