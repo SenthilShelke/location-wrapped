@@ -275,12 +275,14 @@ final class RecapCoreTests: XCTestCase {
     }
     func testLayoutDefaultsPersistenceAndHiddenCards() {
         XCTAssertEqual(InsightCard.decodeLayout(""), [.summary, .visits, .geography])
-        let custom: [InsightCard] = [.continents, .visits, .countries]
+        let custom: [InsightCard] = [.tags, .visits, .geography]
         XCTAssertEqual(InsightCard.decodeLayout(InsightCard.encodeLayout(custom)), custom)
         XCTAssertEqual(InsightCard.decodeLayout(InsightCard.encodeLayout([])), [])
-        XCTAssertEqual(InsightCard.decodeLayout("visits,visits,unknown,placesMap,countries"), [.visits, .countries])
-        XCTAssertFalse(InsightCard.defaults.contains(.countries))
-        XCTAssertFalse(InsightCard.defaults.contains(.continents))
+        XCTAssertEqual(InsightCard.decodeLayout("visits,visits,unknown,placesMap,countries"), [.visits, .geography])
+        XCTAssertEqual(InsightCard.decodeLayout("continents,visits,countries,geography,tags"), [.geography, .visits, .tags])
+        XCTAssertEqual(InsightCard.decodeLayout("summary,geography,countries,continents"), [.summary, .geography])
+        XCTAssertEqual(InsightCard.decodeLayout("countries"), [.geography])
+        XCTAssertEqual(InsightCard.allCases, [.summary, .visits, .geography, .tags])
     }
     func testCountriesContinentsAndLegacyGeography() {
         let canada = Geography(city: "Waterloo", region: "ON", country: "Canada")

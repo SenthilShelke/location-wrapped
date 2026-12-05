@@ -175,14 +175,16 @@ struct Dashboard: View {
                 Picker("Geography level", selection: $geographyLevel) {
                     Text("Cities").tag(0)
                     Text("Regions").tag(1)
+                    Text("Countries").tag(2)
+                    Text("Continents").tag(3)
                 }.pickerStyle(.segmented)
-                let values = geographyLevel == 0 ? geography.cities : geography.regions
+                let values = geographyValues(geography)
                 let keys = rankedKeys(values)
                 if keys.isEmpty {
-                    emptyInsight("Finding your geography", message: "City and region time appears as location readings resolve.", symbol: "globe.americas")
+                    emptyInsight("Finding your geography", message: "Geography time appears as location readings resolve.", symbol: "globe.americas")
                 } else {
                     ForEach(Array((showAllGeography ? keys : Array(keys.prefix(3))).enumerated()), id: \.element) { index, key in
-                        RecapBreakdownRow(name: shortGeography(key), seconds: values[key]!, total: geography.covered, color: RecapStyle.series(index), subtitle: geographyContext(key))
+                        RecapBreakdownRow(name: geographyLevel < 2 ? shortGeography(key) : key, seconds: values[key]!, total: geography.covered, color: RecapStyle.series(index), subtitle: geographyLevel < 2 ? geographyContext(key) : nil)
                     }
                     if keys.count > 3 {
                         Button(showAllGeography ? "Show fewer" : "Show all \(keys.count)") { showAllGeography.toggle() }
@@ -211,20 +213,15 @@ struct Dashboard: View {
                 }
                 if !t.tags.isEmpty { Text("Tags can overlap. A place may belong to more than one.").font(.caption).foregroundStyle(.secondary) }
             }.padding(.top, 4)
-        case .countries:
-            geographicCard("Country Breakdown", values: geography.countries, total: geography.covered)
-        case .continents:
-            geographicCard("Continent Breakdown", values: geography.continents, total: geography.covered)
         }
     }
-    private func geographicCard(_ title: String, values: [String: Double], total: Double) -> some View {
-        VStack(alignment: .leading, spacing: 20) {
-            sectionHeading(title, subtitle: "Share of location-covered time")
-            if values.isEmpty { emptyInsight("No geography yet", message: "Resolved location time will appear here.", symbol: "globe") }
-            ForEach(Array(rankedKeys(values).enumerated()), id: \.element) { index, key in
-                RecapBreakdownRow(name: key, seconds: values[key]!, total: total, color: RecapStyle.series(index))
-            }
-        }.padding(.top, 4)
+    private func geographyValues(_ geography: GeographyTotals) -> [String: Double] {
+        switch geographyLevel {
+        case 1: return geography.regions
+        case 2: return geography.countries
+        case 3: return geography.continents
+        default: return geography.cities
+        }
     }
     private func sectionHeading(_ title: String, subtitle: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -487,9 +484,6 @@ struct LayoutEditor: View {
                                 Text(card.title).font(.headline)
                                 if card == .tags {
                                     Text("Groups time by saved-place tags").font(.caption).foregroundStyle(.secondary)
-                                }
-                                if card == .countries || card == .continents {
-                                    Text("Uses your geography timeline").font(.caption).foregroundStyle(.secondary)
                                 }
                             }.padding(.top, 3)
                         }.padding(.vertical, 8)

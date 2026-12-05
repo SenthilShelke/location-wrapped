@@ -534,15 +534,13 @@ struct Archive: Codable {
 }
 
 enum InsightCard: String, CaseIterable, Identifiable {
-    case summary, visits, geography, countries, continents, tags
+    case summary, visits, geography, tags
     var id: String { rawValue }
     var title: String {
         switch self {
         case .summary: return "Your time, accounted for"
         case .visits: return "Visits Breakdown"
         case .geography: return "Geography Breakdown"
-        case .countries: return "Country Breakdown"
-        case .continents: return "Continent Breakdown"
         case .tags: return "Tags Breakdown"
         }
     }
@@ -550,10 +548,13 @@ enum InsightCard: String, CaseIterable, Identifiable {
     static func decodeLayout(_ value: String) -> [InsightCard] {
         if value.isEmpty { return defaults }
         if value == "none" { return [] }
-        var seen = Set<String>()
+        var seen = Set<InsightCard>()
         return value.split(separator: ",").compactMap { raw in
-            guard seen.insert(String(raw)).inserted else { return nil }
-            return InsightCard(rawValue: String(raw))
+            // Older layouts had separate country/continent cards. Fold them
+            // into one geography insight at the first geographic position.
+            let card = (raw == "countries" || raw == "continents") ? InsightCard.geography : InsightCard(rawValue: String(raw))
+            guard let card, seen.insert(card).inserted else { return nil }
+            return card
         }
     }
     static func encodeLayout(_ cards: [InsightCard]) -> String {
