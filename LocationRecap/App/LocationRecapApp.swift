@@ -20,7 +20,7 @@ import MapKit
                 .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in store.refresh() }
         }
             .onChange(of: phase) { _, value in
-                if value == .active { store.refresh(); Task { await store.resolveUnknown() } }
+                if value == .active { store.refresh(); store.advancePermissionSetup(); Task { await store.resolveUnknown() } }
                 if value == .background { store.persist() }
             }
     }
@@ -45,6 +45,7 @@ struct ContentView: View {
                 .badge(PendingVisits.count(store.data.visits, places: store.data.places))
             SettingsView().tabItem { Label("Capture", systemImage: "location.fill") }
         }.tint(.teal)
+            .task { store.prepareFirstLaunch() }
     }
 }
 struct Dashboard: View {

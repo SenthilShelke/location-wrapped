@@ -1,3 +1,17 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict><key>UIBackgroundModes</key><array><string>location</string></array><key>ITSAppUsesNonExemptEncryption</key><false/></dict></plist>
+<plist version="1.0">
+<dict>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>location</string>
+	</array>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+	<key>NSLocationTemporaryUsageDescriptionDictionary</key>
+	<dict>
+		<key>AccurateTravelPaths</key>
+		<string>Precise Location records more accurate travel paths and matches your visits to the right saved places.</string>
+	</dict>
+</dict>
+</plist>

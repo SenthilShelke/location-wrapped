@@ -26,6 +26,20 @@ struct AppleGeocoder: VisitGeocoder {
     private let geographyManager = CLLocationManager()
     @Published private(set) var geographySession: UUID?
     private var sampling = false
+    private var isNewInstallation = false
+    private var permissionPromptInFlight = false
+    private var pendingInitialPermission: Bool {
+        get { UserDefaults.standard.bool(forKey: "capture.setup.pendingInitial") }
+        set { UserDefaults.standard.set(newValue, forKey: "capture.setup.pendingInitial") }
+    }
+    private var pendingAlwaysPermission: Bool {
+        get { UserDefaults.standard.bool(forKey: "capture.setup.pendingAlways") }
+        set { UserDefaults.standard.set(newValue, forKey: "capture.setup.pendingAlways") }
+    }
+    private var pendingPrecisePermission: Bool {
+        get { UserDefaults.standard.bool(forKey: "capture.setup.pendingPrecise") }
+        set { UserDefaults.standard.set(newValue, forKey: "capture.setup.pendingPrecise") }
+    }
     private var routePolicy = RouteCapturePolicy()
     private var routeBuffer: [GeographySample] = []
     private var routeSaveTask: Task<Void, Never>?
@@ -116,6 +130,7 @@ struct AppleGeocoder: VisitGeocoder {
                 persist()
             } else {
                 // New installations have no old gaps to repair on a later launch.
+                isNewInstallation = true
                 data.geographyAreaVersion = 1
             }
         } catch { persistenceError = "Could not read history: \(error.localizedDescription). Capture is paused to protect the file." }
@@ -159,15 +174,67 @@ struct AppleGeocoder: VisitGeocoder {
         data.diagnostics = Array(data.diagnostics.suffix(200))
         persist()
     }
+    func prepareFirstLaunch() {
+        let defaults = UserDefaults.standard
+        let key = "capture.initialPermissionSetup.v1"
+        if defaults.bool(forKey: key) {
+            if data.enabled && manager.authorizationStatus == .notDetermined && (pendingAlwaysPermission || pendingPrecisePermission) {
+                pendingInitialPermission = true
+            }
+            advancePermissionSetup()
+            return
+        }
+        // Mark upgraded installations too, without changing their prior choice
+        // to enable or disable capture or requesting their permissions again.
+        defaults.set(true, forKey: key)
+        guard isNewInstallation, persistenceError == nil else { return }
+        enable()
+    }
     func enable() {
         guard persistenceError == nil else { return }
         data.enabled = true
+        pendingInitialPermission = true
+        pendingAlwaysPermission = true
+        pendingPrecisePermission = true
         persist()
-        if manager.authorizationStatus == .notDetermined { manager.requestWhenInUseAuthorization() }
-        else if manager.authorizationStatus == .authorizedWhenInUse { manager.requestAlwaysAuthorization() }
+        advancePermissionSetup()
         refresh()
     }
+    func advancePermissionSetup() {
+        guard data.enabled, persistenceError == nil, !permissionPromptInFlight, UIApplication.shared.applicationState == .active else { return }
+        switch manager.authorizationStatus {
+        case .notDetermined:
+            guard pendingInitialPermission else { return }
+            pendingInitialPermission = false
+            manager.requestWhenInUseAuthorization()
+        case .authorizedWhenInUse, .authorizedAlways:
+            if pendingPrecisePermission {
+                if manager.accuracyAuthorization == .reducedAccuracy {
+                    permissionPromptInFlight = true
+                    Task { [weak self] in
+                        guard let self else { return }
+                        do { try await self.manager.requestTemporaryFullAccuracyAuthorization(withPurposeKey: "AccurateTravelPaths") }
+                        catch { self.log("Precise location request did not complete: \(error.localizedDescription)") }
+                        self.pendingPrecisePermission = false
+                        self.permissionPromptInFlight = false
+                        self.refresh()
+                        self.advancePermissionSetup()
+                    }
+                    return
+                }
+                pendingPrecisePermission = false
+            }
+            if pendingAlwaysPermission {
+                pendingAlwaysPermission = false
+                if manager.authorizationStatus == .authorizedWhenInUse { manager.requestAlwaysAuthorization() }
+            }
+        case .denied, .restricted:
+            pendingInitialPermission = false; pendingAlwaysPermission = false; pendingPrecisePermission = false
+        @unknown default: break
+        }
+    }
     func disable() {
+        pendingInitialPermission = false; pendingAlwaysPermission = false; pendingPrecisePermission = false
         data.enabled = false
         manager.stopMonitoringVisits()
         stopGeography()
@@ -368,7 +435,10 @@ struct AppleGeocoder: VisitGeocoder {
             }
         }
     }
-    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) { refresh() }
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        refresh()
+        advancePermissionSetup()
+    }
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
         if manager === geographyManager {
             geographyStatus = areaRegion != nil ? "Location reading unavailable · area monitoring remains active" : "Location unavailable: \(error.localizedDescription)"

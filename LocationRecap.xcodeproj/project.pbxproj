@@ -150,8 +150,8 @@
 				DEVELOPMENT_TEAM = 23ZW3G3GF4;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = LocationRecap/App/Info.plist;
-				INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription = "Allow background location so your recap can estimate city and region time while moving or stopped, and record visits with the phone locked.";
-				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Location Recap records stops to show where you spend time.";
+				INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription = "Allow Always access to record visits, travel paths and city time while your phone is locked or you use other apps.";
+				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Location Recap uses your location to record visits, travel paths and time spent in each city. Your history stays on your iPhone.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				MARKETING_VERSION = 0.1.0;
@@ -171,8 +171,8 @@
 				DEVELOPMENT_TEAM = 23ZW3G3GF4;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = LocationRecap/App/Info.plist;
-				INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription = "Allow background location so your recap can estimate city and region time while moving or stopped, and record visits with the phone locked.";
-				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Location Recap records stops to show where you spend time.";
+				INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription = "Allow Always access to record visits, travel paths and city time while your phone is locked or you use other apps.";
+				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Location Recap uses your location to record visits, travel paths and time spent in each city. Your history stays on your iPhone.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				MARKETING_VERSION = 0.1.0;
@@ -218,8 +218,8 @@
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = LocationRecap/App/Info.plist;
-				INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription = "Allow background location so your recap can estimate city and region time while moving or stopped, and record visits with the phone locked.";
-				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Location Recap records stops to show where you spend time.";
+				INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription = "Allow Always access to record visits, travel paths and city time while your phone is locked or you use other apps.";
+				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Location Recap uses your location to record visits, travel paths and time spent in each city. Your history stays on your iPhone.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				MARKETING_VERSION = 0.1.0;

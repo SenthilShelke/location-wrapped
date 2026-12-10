@@ -14,7 +14,7 @@
     },
     {
       "heading": "Location permissions and background use",
-      "body": "Capture starts when you enable it and grant permission. Always location access lets iOS deliver visits and geography updates while the app is in the background or the phone is locked. Precise Location improves matching. The app uses visit monitoring, adaptive location capture with best accuracy during movement, reduced sampling at stops, and low-power area monitoring. You can disable capture in Capture or revoke location permission in iPhone Settings. Previously stored history remains available after capture is disabled."
+      "body": "On a new installation, the app requests location permissions when you first open it and starts capture if you grant access. You choose whether to grant permission; existing installations retain their capture setting. Always location access lets iOS deliver visits and geography updates while the app is in the background or the phone is locked. Precise Location improves matching. The app uses visit monitoring, adaptive location capture with best accuracy during movement, reduced sampling at stops, and low-power area monitoring. You can disable capture in Capture or revoke location permission in iPhone Settings. Previously stored history remains available after capture is disabled."
     },
     {
       "heading": "Apple Maps and location lookups",
