@@ -1,7 +1,7 @@
 {
   "title": "Privacy policy",
   "appName": "Location Recap",
-  "updated": "November 22, 2026",
+  "updated": "December 9, 2026",
   "contactEmail": null,
   "sections": [
     {
@@ -10,11 +10,11 @@
     },
     {
       "heading": "Information stored on your iPhone",
-      "body": "When you enable capture, the app stores location coordinates and accuracy, timestamps, Apple-detected visits, city and region labels, and estimated time within monitored areas. It also stores saved-place names and tags, matching radii, your assignments, layout preferences and capture diagnostics. History and repair backups are kept in the app’s local storage; the developer does not automatically receive this location history."
+      "body": "When you enable capture, the app stores location coordinates and accuracy, timestamps, detailed travel-path readings, Apple-detected visits, city and region labels, and estimated time within monitored areas. It also stores saved-place names and tags, matching radii, your assignments, layout preferences and capture diagnostics. History and repair backups are kept in the app’s local storage; the developer does not automatically receive this location history."
     },
     {
       "heading": "Location permissions and background use",
-      "body": "Capture starts when you enable it and grant permission. Always location access lets iOS deliver visits and geography updates while the app is in the background or the phone is locked. Precise Location improves matching. The app uses visit monitoring, moderate-accuracy location readings and low-power area monitoring. You can disable capture in Capture or revoke location permission in iPhone Settings. Previously stored history remains available after capture is disabled."
+      "body": "Capture starts when you enable it and grant permission. Always location access lets iOS deliver visits and geography updates while the app is in the background or the phone is locked. Precise Location improves matching. The app uses visit monitoring, adaptive location capture with best accuracy during movement, reduced sampling at stops, and low-power area monitoring. You can disable capture in Capture or revoke location permission in iPhone Settings. Previously stored history remains available after capture is disabled."
     },
     {
       "heading": "Apple Maps and location lookups",

@@ -26,6 +26,52 @@ struct AppleGeocoder: VisitGeocoder {
     private let geographyManager = CLLocationManager()
     @Published private(set) var geographySession: UUID?
     private var sampling = false
+    private var routePolicy = RouteCapturePolicy()
+    private var routeBuffer: [GeographySample] = []
+    private var routeSaveTask: Task<Void, Never>?
+    private var lastRouteSample: GeographySample?
+    private var lastUsableRouteFix = Date()
+    private var routeWatchdog: Task<Void, Never>?
+    private func restartRouteCapture() {
+        routeWatchdog?.cancel(); routeWatchdog = nil
+        lastUsableRouteFix = Date()
+        routePolicy.reset(); configureSampling()
+    }
+    private func startRouteWatchdog() {
+        guard routeWatchdog == nil, geographySession != nil, routePolicy.moving else { return }
+        routeWatchdog = Task { [weak self] in
+            var delay = 120.0
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+                guard let self, self.geographySession != nil else { return }
+                let age = Date().timeIntervalSince(self.lastUsableRouteFix)
+                if age >= 120 && self.routePolicy.moving {
+                    self.routePolicy.signalUnavailable()
+                    self.configureSampling()
+                }
+                if !self.routePolicy.moving { self.routeWatchdog = nil; return }
+                delay = max(1, 120 - age)
+            }
+        }
+    }
+    private func configureSampling() {
+        let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+        let accuracy = routePolicy.moving ? kCLLocationAccuracyBest : kCLLocationAccuracyNearestTenMeters
+        let filter = routePolicy.moving ? (lowPower ? 10.0 : 5.0) : 25.0
+        if geographyManager.desiredAccuracy != accuracy { geographyManager.desiredAccuracy = accuracy }
+        if geographyManager.distanceFilter != filter { geographyManager.distanceFilter = filter }
+        if geographyManager.pausesLocationUpdatesAutomatically == routePolicy.moving { geographyManager.pausesLocationUpdatesAutomatically = !routePolicy.moving }
+        let status = routePolicy.poorSignal ? "Poor signal · reduced sampling" : routePolicy.moving ? "Recording route · best accuracy / \(lowPower ? 10 : 5) m movement" : "Stationary · reduced sampling / automatic pause"
+        if geographyStatus != status { geographyStatus = status }
+        startRouteWatchdog()
+    }
+    private func queueRouteSave() {
+        guard routeSaveTask == nil else { return }
+        routeSaveTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(15)) } catch { return }
+            self?.persist()
+        }
+    }
     private var areaRegion: CLCircularRegion?
     private var areaSampleID: UUID?
     private var lastGeocodeAttempt = Date.distantPast
@@ -40,6 +86,8 @@ struct AppleGeocoder: VisitGeocoder {
             if FileManager.default.fileExists(atPath: url.path) {
                 let original = try Data(contentsOf: url)
                 data = try JSONDecoder().decode(Archive.self, from: original)
+                routeBuffer = data.routeSamples ?? []
+                data.routeSamples = nil
                 if (data.repairVersion ?? 0) < 1 {
                     let backup = url.deletingLastPathComponent().appending(path: "history-before-repair-v1.json")
                     if !FileManager.default.fileExists(atPath: backup.path) {
@@ -71,6 +119,11 @@ struct AppleGeocoder: VisitGeocoder {
                 data.geographyAreaVersion = 1
             }
         } catch { persistenceError = "Could not read history: \(error.localizedDescription). Capture is paused to protect the file." }
+        do {
+            let loaded = try LocalRouteFiles.load(at: url.deletingLastPathComponent().appending(path: "Routes"))
+            var seen = Set<UUID>()
+            data.routeSamples = ((data.routeSamples ?? []) + loaded).filter { seen.insert($0.id).inserted }.sorted { $0.timestamp < $1.timestamp }
+        } catch { persistenceError = "Could not read route history: \(error.localizedDescription). Capture is paused to protect the files." }
         manager.delegate = self
         geographyManager.delegate = self
         for region in geographyManager.monitoredRegions where region.identifier.hasPrefix("geography.") {
@@ -84,11 +137,23 @@ struct AppleGeocoder: VisitGeocoder {
     }
     func persist() {
         guard persistenceError == nil else { return }
+        routeSaveTask?.cancel(); routeSaveTask = nil
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try JSONEncoder().encode(data).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            if !routeBuffer.isEmpty {
+                try LocalRouteFiles.append(routeBuffer, at: url.deletingLastPathComponent().appending(path: "Routes"))
+                if data.routeSamples == nil { data.routeSamples = [] }
+                data.routeSamples?.append(contentsOf: routeBuffer)
+                routeBuffer.removeAll(keepingCapacity: true)
+            }
+            // Dense routes append to daily files; never re-encode their whole
+            // lifetime on each GPS callback or geography/visit save.
+            var archive = data
+            archive.routeSamples = nil
+            try JSONEncoder().encode(archive).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         } catch { persistenceError = "History could not be saved: \(error.localizedDescription)" }
     }
+
     func log(_ text: String) {
         data.diagnostics.append("\(Date().formatted()) · \(text)")
         data.diagnostics = Array(data.diagnostics.suffix(200))
@@ -124,6 +189,8 @@ struct AppleGeocoder: VisitGeocoder {
         geographyManager.stopUpdatingLocation()
         geographyManager.stopMonitoringSignificantLocationChanges()
         geographySession = nil
+        routePolicy.reset(); lastRouteSample = nil
+        routeWatchdog?.cancel(); routeWatchdog = nil
         sampling = false
         geographyStatus = "Not running"
     }
@@ -132,17 +199,16 @@ struct AppleGeocoder: VisitGeocoder {
         precise = manager.accuracyAuthorization == .fullAccuracy
         if data.enabled && persistenceError == nil && (authorization == .authorizedAlways || authorization == .authorizedWhenInUse) { manager.startMonitoringVisits() }
         guard data.enabled, persistenceError == nil, authorization == .authorizedAlways else { stopGeography(); return }
-        let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
-        geographyManager.desiredAccuracy = lowPower ? kCLLocationAccuracyKilometer : kCLLocationAccuracyHundredMeters
-        geographyManager.distanceFilter = lowPower ? 1000 : 250
+        configureSampling()
         if geographySession == nil {
             geographySession = UUID()
+            lastUsableRouteFix = Date()
             if data.geographyStartedAt == nil { data.geographyStartedAt = Date(); persist() }
             if CLLocationManager.significantLocationChangeMonitoringAvailable() { geographyManager.startMonitoringSignificantLocationChanges() }
         }
         if !sampling {
             sampling = true
-            geographyStatus = lowPower ? "Sampling · Low Power Mode" : "Sampling · 100 m accuracy / 250 m movement"
+            configureSampling()
             geographyManager.startUpdatingLocation()
         }
     }
@@ -189,6 +255,7 @@ struct AppleGeocoder: VisitGeocoder {
         case .outside:
             finishStationary(at: Date())
             sampling = true
+            restartRouteCapture()
             geographyManager.startUpdatingLocation()
             geographyStatus = "Sampling after location-area exit"
         case .unknown:
@@ -196,6 +263,7 @@ struct AppleGeocoder: VisitGeocoder {
             let confirmed = data.stationaryStays?.last(where: { $0.end == nil })?.confirmed ?? Date()
             finishStationary(at: confirmed)
             sampling = true
+            restartRouteCapture()
             geographyManager.startUpdatingLocation()
             geographyStatus = "Area state unknown · refreshing location"
             log("Geography area state unknown; estimate ended at last confirmation.")
@@ -213,6 +281,8 @@ struct AppleGeocoder: VisitGeocoder {
     func locationManagerDidPauseLocationUpdates(_ manager: CLLocationManager) {
         guard manager === geographyManager, geographySession != nil else { return }
         sampling = false
+        routePolicy.reset()
+        persist()
         if let region = areaRegion {
             geographyManager.requestState(for: region)
             geographyStatus = "Location sampling paused · area monitoring remains active"
@@ -230,7 +300,8 @@ struct AppleGeocoder: VisitGeocoder {
     func locationManagerDidResumeLocationUpdates(_ manager: CLLocationManager) {
         guard manager === geographyManager else { return }
         sampling = true
-        geographyStatus = "Movement detected · awaiting location fix"
+        restartRouteCapture()
+        geographyStatus = "Movement detected · awaiting accurate route fix"
     }
     func locationManager(_ manager: CLLocationManager, didEnterRegion region: CLRegion) {
         guard manager === geographyManager, region.identifier == areaRegion?.identifier else { return }
@@ -240,6 +311,7 @@ struct AppleGeocoder: VisitGeocoder {
         guard manager === geographyManager, region.identifier == areaRegion?.identifier, data.enabled else { return }
         finishStationary(at: Date())
         sampling = true
+        restartRouteCapture()
         geographyManager.startUpdatingLocation()
         geographyStatus = "Sampling after location-area exit"
         log("Geography monitored-area exit received; sampling continues.")
@@ -248,15 +320,26 @@ struct AppleGeocoder: VisitGeocoder {
         guard manager === geographyManager, data.enabled, persistenceError == nil, let session = geographySession else { return }
         if !sampling {
             sampling = true
+            restartRouteCapture()
             geographyManager.startUpdatingLocation()
             geographyStatus = "Sampling resumed after movement"
         }
         let now = Date()
+        var geographyChanged = false
         for location in locations.sorted(by: { $0.timestamp < $1.timestamp }) {
-            guard location.horizontalAccuracy >= 0, location.timestamp <= now.addingTimeInterval(10), now.timeIntervalSince(location.timestamp) < 300 else { continue }
+            guard location.horizontalAccuracy.isFinite, location.horizontalAccuracy >= 0, CLLocationCoordinate2DIsValid(location.coordinate), location.timestamp <= now.addingTimeInterval(10), now.timeIntervalSince(location.timestamp) < 300 else { continue }
             let last = data.geographySamples?.last
-            if let last, location.timestamp <= last.timestamp { continue }
             let sample = GeographySample(timestamp: location.timestamp, received: now, latitude: location.coordinate.latitude, longitude: location.coordinate.longitude, accuracy: location.horizontalAccuracy, session: session)
+            if sample.timestamp <= now, now.timeIntervalSince(sample.timestamp) <= 15 {
+                if sample.accuracy <= 35 { lastUsableRouteFix = now }
+                routePolicy.observe(sample, speed: location.speed)
+                configureSampling()
+                if RouteCapturePolicy.shouldKeep(sample, after: lastRouteSample) {
+                    routeBuffer.append(sample); lastRouteSample = sample
+                    queueRouteSave()
+                }
+            }
+            if let last, location.timestamp <= last.timestamp { continue }
             if let anchor = areaAnchor, let region = areaRegion {
                 switch GeographyAreaTracking.action(for: sample, anchor: anchor, radius: region.radius) {
                 case .keep:
@@ -273,10 +356,11 @@ struct AppleGeocoder: VisitGeocoder {
             if let last, last.session == session, sample.timestamp.timeIntervalSince(last.timestamp) < 60, !needsAnchor { continue }
             if data.geographySamples == nil { data.geographySamples = [] }
             data.geographySamples?.append(sample)
+            geographyChanged = true
             if needsAnchor { registerArea(for: sample) }
         }
-        persist()
-        if geographyTask == nil {
+        if geographyChanged || routeBuffer.count >= 100 { persist() }
+        if geographyTask == nil && geographyChanged {
             geographyTask = Task { [weak self] in
                 guard let self else { return }
                 await self.resolveUnknown()

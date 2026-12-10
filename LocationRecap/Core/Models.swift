@@ -384,6 +384,114 @@ struct GeographySample: Codable, Identifiable {
     var session: UUID
     var geography: Geography?
 }
+/// Recorded travel traces only: no directions lookup or invented links across gaps.
+enum TravelPath {
+    static func segments(visits: [Visit], samples: [GeographySample], window: DateInterval, precise: Bool = false) -> [[GeographySample]] {
+        let intervals = Aggregation.travelIntervals(visits: visits, window: window)
+        let ordered = samples.filter { $0.timestamp >= window.start && $0.timestamp <= window.end }.sorted { $0.timestamp < $1.timestamp }
+        var index = 0
+        var result: [[GeographySample]] = []
+        for interval in intervals {
+            var run: [GeographySample] = []
+            func flush() {
+                if run.count > 1 { result.append(run) }
+                run = []
+            }
+            while index < ordered.count && ordered[index].timestamp < interval.start { index += 1 }
+            while index < ordered.count && ordered[index].timestamp <= interval.end {
+                let sample = ordered[index]
+                index += 1
+                guard sample.latitude.isFinite, sample.longitude.isFinite,
+                      abs(sample.latitude) <= 90, abs(sample.longitude) <= 180,
+                      sample.accuracy.isFinite, sample.accuracy >= 0, sample.accuracy <= (precise ? 35 : 250),
+                      sample.received >= sample.timestamp else { flush(); continue }
+                if let last = run.last {
+                    let gap = sample.timestamp.timeIntervalSince(last.timestamp)
+                    if gap == 0 { continue }
+                    let speed = Matching.distance(last.latitude, last.longitude, sample.latitude, sample.longitude) / gap
+                    let distance = Matching.distance(last.latitude, last.longitude, sample.latitude, sample.longitude)
+                    if sample.session != last.session || gap > (precise ? 20 : 15 * 60) || speed > 100 || (precise && distance > 200) { flush() }
+                }
+                run.append(sample)
+            }
+            flush()
+        }
+        return result
+    }
+}
+struct TravelTrip: Identifiable {
+    var id: String { "\(interval.start.timeIntervalSince1970)-\(interval.end.timeIntervalSince1970)" }
+    let interval: DateInterval
+    let origin: String
+    let destination: String
+    let ordinal: Int
+    let segments: [[GeographySample]]
+    var title: String { "\(origin) → \(destination)" }
+}
+extension TravelPath {
+    static func trips(visits: [Visit], places: [SavedPlace], samples: [GeographySample], window: DateInterval) -> [TravelTrip] {
+        let canonical = Reconciliation.canonical(visits)
+        let intervals = Aggregation.travelIntervals(visits: canonical, window: window)
+        let segments = segments(visits: canonical, samples: samples, window: window, precise: true)
+        func name(_ visit: Visit?) -> String {
+            guard let visit else { return "Visit" }
+            if case .assigned(let id) = Matching.place(visit, in: places), let place = places.first(where: { $0.id == id }) { return place.name }
+            return visit.isMiscellaneous == true ? "Miscellaneous" : "Unnamed visit"
+        }
+        return intervals.enumerated().map { index, interval in
+            let origin = canonical.filter { ($0.departure ?? .distantFuture) <= interval.start }.max { $0.departure! < $1.departure! }
+            let destination = canonical.filter { ($0.arrival ?? .distantPast) >= interval.end }.min { $0.arrival! < $1.arrival! }
+            let paths = segments.filter { ($0.first?.timestamp ?? .distantPast) >= interval.start && ($0.last?.timestamp ?? .distantFuture) <= interval.end }
+            return TravelTrip(interval: interval, origin: name(origin), destination: name(destination), ordinal: index, segments: paths)
+        }
+    }
+}
+/// Pure capture policy: high accuracy while moving, back off after two minutes
+/// of supporting stationary readings. No motion permission or timers polling GPS.
+struct RouteCapturePolicy {
+    private(set) var moving = true
+    private(set) var poorSignal = false
+    private var unavailableSince: Date?
+    private var anchor: GeographySample?
+    private var stationarySince: Date?
+    private var lastTimestamp: Date?
+    mutating func reset() { self = Self() }
+    mutating func signalUnavailable() { moving = false; poorSignal = true; stationarySince = nil }
+    mutating func observe(_ sample: GeographySample, speed: Double) {
+        guard sample.accuracy.isFinite, sample.accuracy >= 0 else { return }
+        if let lastTimestamp, sample.timestamp <= lastTimestamp { return }
+        lastTimestamp = sample.timestamp
+        if sample.accuracy > 100 {
+            if unavailableSince == nil { unavailableSince = sample.timestamp }
+            if sample.timestamp.timeIntervalSince(unavailableSince!) >= 120 { signalUnavailable() }
+            return
+        }
+        unavailableSince = nil
+        if poorSignal {
+            guard sample.accuracy <= 35 else { return }
+            poorSignal = false; moving = true; anchor = nil; stationarySince = nil
+        }
+        if let anchor {
+            let distance = Matching.distance(anchor.latitude, anchor.longitude, sample.latitude, sample.longitude)
+            if speed >= 0.8 || distance > max(25, anchor.accuracy + sample.accuracy) {
+                moving = true; stationarySince = nil; self.anchor = sample; return
+            }
+        }
+        if anchor == nil { anchor = sample }
+        if stationarySince == nil { stationarySince = sample.timestamp }
+        if sample.timestamp.timeIntervalSince(stationarySince!) >= 120 { moving = false }
+    }
+    static func shouldKeep(_ sample: GeographySample, after last: GeographySample?) -> Bool {
+        guard sample.accuracy >= 0, sample.accuracy <= 35, sample.latitude.isFinite, sample.longitude.isFinite,
+              abs(sample.latitude) <= 90, abs(sample.longitude) <= 180 else { return false }
+        guard let last, last.session == sample.session else { return true }
+        let gap = sample.timestamp.timeIntervalSince(last.timestamp)
+        guard gap >= 1 else { return false }
+        let distance = Matching.distance(last.latitude, last.longitude, sample.latitude, sample.longitude)
+        guard distance / gap <= 100 else { return false }
+        return distance >= 5 || gap >= 10
+    }
+}
 struct GeographyTotals {
     var elapsed: TimeInterval
     var covered: TimeInterval = 0
@@ -524,6 +632,7 @@ struct Archive: Codable {
     var diagnostics: [String] = []
     // Optional fields decode archives written before geography capture existed.
     var geographySamples: [GeographySample]?
+    var routeSamples: [GeographySample]?
     var geographyStartedAt: Date?
     var stationaryStays: [StationaryStay]?
     var geographyBackfillThrough: Date?
@@ -534,17 +643,21 @@ struct Archive: Codable {
 }
 
 enum InsightCard: String, CaseIterable, Identifiable {
-    case summary, visits, geography, tags
+    case placesMap, summary, visits, geography, tags
     var id: String { rawValue }
     var title: String {
         switch self {
+        case .placesMap: return "Your places map"
         case .summary: return "Your time, accounted for"
         case .visits: return "Visits Breakdown"
         case .geography: return "Geography Breakdown"
         case .tags: return "Tags Breakdown"
         }
     }
-    static let defaults: [InsightCard] = [.summary, .visits, .geography]
+    static let defaults: [InsightCard] = [.placesMap, .summary, .visits, .geography]
+    static func addingMapToLayout(_ previous: String) -> [InsightCard] {
+        [.placesMap] + decodeLayout(previous).filter { $0 != .placesMap }
+    }
     static func decodeLayout(_ value: String) -> [InsightCard] {
         if value.isEmpty { return defaults }
         if value == "none" { return [] }
@@ -661,5 +774,45 @@ enum PlaceNaming {
         archive.supersededPlaces = (archive.supersededPlaces ?? []) + originals
         archive.places = places
         archive.repairVersion = 2
+    }
+}
+
+/// Local append-only daily route files, separate from the compact visit archive.
+/// A newline starts each batch so an interrupted final record cannot swallow
+/// the next batch. Loading ignores an incomplete record and deduplicates IDs.
+enum LocalRouteFiles {
+    static func append(_ samples: [GeographySample], at directory: URL) throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        let groups = Dictionary(grouping: samples) { Int(floor($0.timestamp.timeIntervalSince1970 / 86400)) }
+        for (day, points) in groups {
+            let file = directory.appending(path: "route-\(day).jsonl")
+            var batch = Data([10])
+            for point in points { batch.append(try encoder.encode(point)); batch.append(10) }
+            if !FileManager.default.fileExists(atPath: file.path) {
+                #if os(iOS)
+                try batch.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+#else
+                try batch.write(to: file, options: [.atomic])
+#endif
+            } else {
+                let handle = try FileHandle(forWritingTo: file)
+                defer { try? handle.close() }
+                try handle.seekToEnd(); try handle.write(contentsOf: batch)
+                try handle.synchronize()
+            }
+        }
+    }
+    static func load(at directory: URL) throws -> [GeographySample] {
+        guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
+        var result: [GeographySample] = []
+        let decoder = JSONDecoder()
+        for file in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) where file.pathExtension == "jsonl" {
+            let bytes = try Data(contentsOf: file)
+            for line in bytes.split(separator: 10) {
+                if let sample = try? decoder.decode(GeographySample.self, from: Data(line)) { result.append(sample) }
+            }
+        }
+        return result
     }
 }

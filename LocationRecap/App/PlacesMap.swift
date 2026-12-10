@@ -7,7 +7,10 @@ struct MapDashboard: View {
     @Binding var selectedDate: Date
     @Binding var replay: Int
     @Binding var includeTravel: Bool
+    var showsCloseButton = false
+    @Environment(\.dismiss) private var dismiss
     @State private var choosingPeriod = false
+    @AppStorage("map.showTravelPath") private var showTravelPath = false
     var body: some View {
         NavigationStack {
             TimelineView(.periodic(from: .now, by: 60)) { context in
@@ -19,17 +22,13 @@ struct MapDashboard: View {
                 let totals = Aggregation.totals(visits: visits, places: places, window: window, includeTravel: includeTravel, ongoingUntil: replay == 0 ? context.date : nil, samples: replay == 0 ? (store.data.geographySamples ?? []) : [])
                 VStack(spacing: 0) {
                     VStack(spacing: 12) {
-                        Button { choosingPeriod = true } label: {
-                            HStack {
-                                Label(replay == 0 ? RecapPeriodPicker.label(grain: grain, date: selectedDate) : replay == 1 ? "Sample day" : "Travel replay", systemImage: "calendar")
-                                    .multilineTextAlignment(.leading)
-                                Spacer()
-                                Image(systemName: "chevron.down").font(.caption.weight(.semibold))
-                            }.frame(minHeight: 44)
-                        }.accessibilityHint("Choose day, week, month or year")
+                        RecapPeriodControl(grain: $grain, selectedDate: $selectedDate, replay: replay, now: context.date) { choosingPeriod = true }
                         Toggle("Include travel time", isOn: $includeTravel).font(.subheadline)
+                        Toggle("Show travel path", isOn: $showTravelPath).font(.subheadline)
                     }.padding(.horizontal).padding(.bottom, 12)
                     PlacesMapInsight(items: PlaceMapItem.items(places: places, totals: totals), total: totals.accounted,
+                        trips: showTravelPath ? TravelPath.trips(visits: visits, places: places, samples: replay == 0 ? (store.data.routeSamples ?? store.data.geographySamples ?? []) : Replay.geography(start: start), window: window) : [],
+                        showsPath: showTravelPath,
                         travel: includeTravel ? totals.travel : nil,
                         unmapped: max(0, totals.tracked - totals.savedPlaceSeconds.values.reduce(0, +)),
                         framingKey: "\(replay)-\(grain.rawValue)-\(window.start.timeIntervalSince1970)")
@@ -48,7 +47,51 @@ struct MapDashboard: View {
                         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { choosingPeriod = false } } }
                     }.tint(.teal)
                 }
-            }.navigationTitle("Map").navigationBarTitleDisplayMode(.inline)
+            }.navigationTitle("Your places").navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    if showsCloseButton {
+                        ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+                    }
+                }
+        }
+    }
+}
+
+/// Native map gestures distinguish a drag/pinch from a single tap to expand.
+struct RecapPlacesMap: View {
+    let items: [PlaceMapItem]
+    let total: Double
+    var trips: [TravelTrip] = []
+    private var paths: [[GeographySample]] { trips.flatMap(\.segments) }
+    let framingKey: String
+    var expand: () -> Void
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Button(action: expand) {
+                HStack {
+                    Text("Your places").font(.title3.weight(.semibold))
+                    Spacer()
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                }.frame(minHeight: 44).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityLabel("Expand places map")
+            Group {
+                if items.isEmpty && paths.isEmpty {
+                    Button(action: expand) {
+                        VStack(spacing: 12) {
+                            Image(systemName: "map").font(.largeTitle).foregroundStyle(.secondary)
+                            Text("Your places will appear here").font(.headline)
+                            Text("Save a place from Visits, or choose an earlier period.")
+                                .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                        }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .background(Color(uiColor: .secondarySystemBackground))
+                    }.buttonStyle(.plain)
+                } else {
+                    SavedPlacesMap(items: items, total: total, trips: trips, framingKey: framingKey,
+                        interactive: true, selectedID: .constant(nil), onExpand: expand)
+                }
+            }.frame(height: 240).clipShape(RoundedRectangle(cornerRadius: 20))
+
         }
     }
 }
@@ -93,6 +136,9 @@ struct MapClusterPreview: View {
 struct PlacesMapInsight: View {
     let items: [PlaceMapItem]
     let total: Double
+    var trips: [TravelTrip] = []
+    private var paths: [[GeographySample]] { trips.flatMap(\.segments) }
+    var showsPath = false
     let travel: Double?
     let unmapped: Double
     let framingKey: String
@@ -100,17 +146,19 @@ struct PlacesMapInsight: View {
     @State private var focusIDs: [UUID] = []
     @State private var groupIDs: [UUID] = []
     @State private var fitRevision = 0
+    @State private var selectedTripID: String?
+    private var selectedTrip: TravelTrip? { trips.first { $0.id == selectedTripID } }
     private var selected: PlaceMapItem? { items.first { $0.id == selectedID } }
     private var group: [PlaceMapItem] { items.filter { groupIDs.contains($0.id) } }
     var body: some View {
         VStack(spacing: 0) {
-            if items.isEmpty {
+            if items.isEmpty && paths.isEmpty {
                 ContentUnavailableView("No saved-place time", systemImage: "map", description: Text("Choose another period or assign recorded visits to saved places."))
             } else {
-            SavedPlacesMap(items: items, total: total, framingKey: "\(framingKey)-\(fitRevision)", interactive: true, selectedID: $selectedID, focusIDs: focusIDs, onCluster: openGroup)
+            SavedPlacesMap(items: items, total: total, trips: trips, framingKey: "\(framingKey)-\(fitRevision)", interactive: true, selectedID: $selectedID, focusIDs: focusIDs, onCluster: openGroup, selectedTripID: selectedTripID)
                 .overlay(alignment: .topTrailing) {
                     Button {
-                        selectedID = nil; groupIDs = []; focusIDs = []; fitRevision += 1
+                        selectedID = nil; selectedTripID = nil; groupIDs = []; focusIDs = []; fitRevision += 1
                     } label: {
                         Image(systemName: "scope").frame(width: 44, height: 44)
                             .background(.background, in: Circle())
@@ -118,6 +166,11 @@ struct PlacesMapInsight: View {
                 }
             }
             VStack(alignment: .leading, spacing: 12) {
+                if showsPath {
+                    tripControl
+                    Text(paths.isEmpty ? "No reliable path readings in this period." : "Recorded points · arrows show direction · gaps are unknown")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 if !group.isEmpty {
                     Text("\(group.count) places in this group").font(.headline)
                     ScrollView {
@@ -149,14 +202,45 @@ struct PlacesMapInsight: View {
                     .font(.caption).foregroundStyle(.secondary)
             }.frame(maxWidth: .infinity, alignment: .leading).padding()
         }
-        .onChange(of: framingKey) { _, _ in focusIDs = []; groupIDs = []; selectedID = nil }
+        .onChange(of: framingKey) { _, _ in focusIDs = []; groupIDs = []; selectedID = nil; selectedTripID = nil }
+        .onChange(of: showsPath) { _, enabled in if !enabled { selectedTripID = nil } }
+        .onChange(of: trips.map(\.id)) { _, ids in
+            if let selectedTripID, !ids.contains(selectedTripID) { self.selectedTripID = nil }
+        }
+    }
+    private var tripControl: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Menu {
+                Button("All trips") { selectedTripID = nil; focusIDs = []; fitRevision += 1 }
+                ForEach(trips) { trip in
+                    Button("\(trip.ordinal + 1). \(trip.title) · \(trip.interval.start.formatted(date: .omitted, time: .shortened))–\(trip.interval.end.formatted(date: .omitted, time: .shortened))") {
+                        selectedTripID = trip.id; selectedID = nil; focusIDs = []; groupIDs = []
+                    }
+                }
+            } label: {
+                HStack {
+                    if let trip = selectedTrip {
+                        Image(systemName: "circle.fill").foregroundStyle(Color(tripColor(trip.ordinal)))
+                        Text("Trip \(trip.ordinal + 1): \(trip.title)").multilineTextAlignment(.leading)
+                    } else { Label("All trips (\(trips.count))", systemImage: "point.topleft.down.to.point.bottomright.curvepath") }
+                    Spacer()
+                    Image(systemName: "chevron.down").font(.caption.weight(.semibold))
+                }.font(.subheadline).frame(minHeight: 44).contentShape(Rectangle())
+            }.disabled(trips.isEmpty).accessibilityHint("Choose one trip to highlight its direction and fade the other trips")
+            if let trip = selectedTrip {
+                Text("\(trip.interval.start.formatted(date: .abbreviated, time: .shortened)) – \(trip.interval.end.formatted(date: .omitted, time: .shortened)) · \(duration(trip.interval.duration))\(trip.segments.isEmpty ? " · No reliable path" : "")")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
     }
     private func openGroup(_ ids: [UUID]) {
+        selectedTripID = nil
         selectedID = nil
         groupIDs = ids
         focusIDs = ids
     }
     private func selectPlace(_ id: UUID) {
+        selectedTripID = nil
         selectedID = id
         groupIDs = []
         focusIDs = [id]
@@ -250,11 +334,15 @@ private final class SizedPlacesMapView: MKMapView {
 private struct SavedPlacesMap: UIViewRepresentable {
     let items: [PlaceMapItem]
     let total: Double
+    var trips: [TravelTrip] = []
+    private var paths: [[GeographySample]] { trips.flatMap(\.segments) }
     let framingKey: String
     let interactive: Bool
     @Binding var selectedID: UUID?
     var focusIDs: [UUID] = []
     var onCluster: ([UUID]) -> Void = { _ in }
+    var onExpand: (() -> Void)?
+    var selectedTripID: String?
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeUIView(context: Context) -> SizedPlacesMapView {
         let map = SizedPlacesMapView()
@@ -267,6 +355,13 @@ private struct SavedPlacesMap: UIViewRepresentable {
         map.isRotateEnabled = false
         map.isScrollEnabled = interactive
         map.isZoomEnabled = interactive
+        if onExpand != nil {
+            let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.expandMap))
+            tap.delegate = context.coordinator
+            tap.cancelsTouchesInView = false
+            map.addGestureRecognizer(tap)
+            map.accessibilityCustomActions = [UIAccessibilityCustomAction(name: "Expand map", target: context.coordinator, selector: #selector(Coordinator.accessibilityExpand))]
+        }
         map.register(PlacePercentageView.self, forAnnotationViewWithReuseIdentifier: "percentage")
         return map
     }
@@ -279,14 +374,47 @@ private struct SavedPlacesMap: UIViewRepresentable {
             map.removeAnnotations(map.annotations)
             map.addAnnotations(items.map { PlaceMapAnnotation($0, total: total) })
         }
-        c.geometry = geometry
+        let pathKey = trips.map { "\($0.id):\($0.ordinal):" + $0.segments.map { $0.map { "\($0.id):\($0.latitude):\($0.longitude)" }.joined() }.joined(separator: "|") }.joined() + (selectedTripID ?? "all")
+        if c.pathKey != pathKey {
+            c.pathKey = pathKey
+            map.removeOverlays(map.overlays)
+            // Draw unselected trips first, then the selected trip above them.
+            let ordered = trips.sorted { ($0.id == selectedTripID ? 1 : 0) < ($1.id == selectedTripID ? 1 : 0) }
+            for trip in ordered {
+                for path in trip.segments {
+                    let coordinates = path.map { CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude) }
+                    let line = TripPolyline(coordinates: coordinates, count: coordinates.count)
+                    line.colorIndex = trip.ordinal
+                    line.emphasized = selectedTripID == nil || trip.id == selectedTripID
+                    map.addOverlay(line, level: .aboveRoads)
+                }
+            }
+        }
+        c.geometry = geometry + (paths.isEmpty ? "" : "-path") + (selectedTripID ?? "all")
         c.fitIfNeeded(map)
         map.setNeedsLayout()
     }
-    final class Coordinator: NSObject, MKMapViewDelegate {
+    final class Coordinator: NSObject, MKMapViewDelegate, UIGestureRecognizerDelegate {
         var parent: SavedPlacesMap
         var items: [PlaceMapItem] = []
         var total = -1.0
+        var pathKey = ""
+        @objc func expandMap() { parent.onExpand?() }
+        @objc func accessibilityExpand() -> Bool { parent.onExpand?(); return true }
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRequireFailureOf otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            otherGestureRecognizer is UIPanGestureRecognizer || otherGestureRecognizer is UIPinchGestureRecognizer ||
+                ((otherGestureRecognizer as? UITapGestureRecognizer)?.numberOfTapsRequired ?? 0) > 1
+        }
+        func mapView(_ mapView: MKMapView, rendererFor overlay: any MKOverlay) -> MKOverlayRenderer {
+            guard let line = overlay as? MKPolyline else { return MKOverlayRenderer(overlay: overlay) }
+            let renderer = DirectionPolylineRenderer(polyline: line)
+            let trip = line as? TripPolyline
+            renderer.strokeColor = tripColor(trip?.colorIndex ?? 0).withAlphaComponent(trip?.emphasized == false ? 0.18 : 1)
+            renderer.lineWidth = trip?.emphasized == false ? 3 : 4
+            renderer.lineJoin = .round
+            renderer.lineCap = .round
+            return renderer
+        }
         var geometry = ""
         private var appliedGeometry = ""
         private var fittedSize = CGSize.zero
@@ -302,17 +430,27 @@ private struct SavedPlacesMap: UIViewRepresentable {
             let animate = !appliedGeometry.isEmpty && !UIAccessibility.isReduceMotionEnabled
             appliedGeometry = geometry
             fittedSize = map.bounds.size
-            let points = parent.items.filter { parent.focusIDs.isEmpty || parent.focusIDs.contains($0.id) }
-            if points.count == 1, let first = points.first {
+            let trip = parent.trips.first { $0.id == parent.selectedTripID }
+            let fitPaths = trip?.segments ?? parent.paths
+            let points = trip != nil && !fitPaths.isEmpty ? [] : parent.items.filter { parent.focusIDs.isEmpty || parent.focusIDs.contains($0.id) }
+            if points.count == 1, fitPaths.isEmpty || !parent.focusIDs.isEmpty, let first = points.first {
                 let distance = parent.focusIDs.isEmpty ? 2000.0 : 400.0
                 map.setRegion(MKCoordinateRegion(center: first.coordinate, latitudinalMeters: distance, longitudinalMeters: distance), animated: animate)
-            } else if !points.isEmpty {
+            } else if !points.isEmpty || !fitPaths.isEmpty {
                 var rect = MKMapRect.null
                 for place in points {
                     let point = MKMapPoint(place.coordinate)
                     rect = rect.union(MKMapRect(x: point.x, y: point.y, width: 1, height: 1))
                 }
-                let minimum = (parent.focusIDs.isEmpty ? 250.0 : 80.0) * MKMapPointsPerMeterAtLatitude(points[0].latitude)
+                if parent.focusIDs.isEmpty {
+                    for path in fitPaths {
+                        for sample in path {
+                            let point = MKMapPoint(CLLocationCoordinate2D(latitude: sample.latitude, longitude: sample.longitude))
+                            rect = rect.union(MKMapRect(x: point.x, y: point.y, width: 1, height: 1))
+                        }
+                    }
+                }
+                let minimum = (parent.focusIDs.isEmpty ? 250.0 : 80.0) * MKMapPointsPerMeterAtLatitude(points.first?.latitude ?? fitPaths.first?.first?.latitude ?? 0)
                 rect = rect.insetBy(dx: -max(0, minimum - rect.width) / 2, dy: -max(0, minimum - rect.height) / 2)
                 let horizontal = min(115, map.bounds.width * 0.25)
                 let vertical = min(65, map.bounds.height * 0.2)
@@ -327,6 +465,7 @@ private struct SavedPlacesMap: UIViewRepresentable {
             return view
         }
         func mapView(_ mapView: MKMapView, didSelect view: MKAnnotationView) {
+            if parent.onExpand != nil { return }
             if let place = view.annotation as? PlaceMapAnnotation {
                 parent.selectedID = place.item.id
             } else if let cluster = view.annotation as? MKClusterAnnotation {
@@ -334,6 +473,46 @@ private struct SavedPlacesMap: UIViewRepresentable {
                 mapView.deselectAnnotation(cluster, animated: false)
                 parent.onCluster(ids)
             }
+        }
+    }
+}
+
+private func tripColor(_ index: Int) -> UIColor {
+    let colors: [UIColor] = [.systemTeal, .systemOrange, .systemPurple, .systemBlue, .systemPink, .systemGreen]
+    return colors[index % colors.count]
+}
+private final class TripPolyline: MKPolyline {
+    var colorIndex = 0
+    var emphasized = true
+}
+private final class DirectionPolylineRenderer: MKPolylineRenderer {
+    override func draw(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
+        super.draw(mapRect, zoomScale: zoomScale, in: context)
+        guard let line = polyline as? TripPolyline, line.emphasized, line.pointCount > 1, zoomScale > 0 else { return }
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.setStrokeColor(UIColor.label.cgColor)
+        context.setLineWidth(2 / zoomScale)
+        context.setLineCap(.round)
+        var remaining: CGFloat = 65 / zoomScale
+        let spacing: CGFloat = 90 / zoomScale
+        let size: CGFloat = 6 / zoomScale
+        let points = line.points()
+        for index in 1..<line.pointCount {
+            let a = point(for: points[index - 1]), b = point(for: points[index])
+            let dx = b.x - a.x, dy = b.y - a.y, length = hypot(dx, dy)
+            guard length > 0 else { continue }
+            var offset = remaining
+            while offset <= length {
+                let x = a.x + dx * offset / length, y = a.y + dy * offset / length
+                let ux = dx / length, uy = dy / length
+                context.move(to: CGPoint(x: x - ux * size - uy * size * 0.65, y: y - uy * size + ux * size * 0.65))
+                context.addLine(to: CGPoint(x: x, y: y))
+                context.addLine(to: CGPoint(x: x - ux * size + uy * size * 0.65, y: y - uy * size - ux * size * 0.65))
+                context.strokePath()
+                offset += spacing
+            }
+            remaining = offset - length
         }
     }
 }

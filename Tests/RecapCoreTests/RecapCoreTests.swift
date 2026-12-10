@@ -2,6 +2,148 @@ import XCTest
 @testable import RecapCore
 final class RecapCoreTests: XCTestCase {
     let start = ISO8601DateFormatter().date(from: "2026-11-01T00:00:00Z")!
+    func testRouteCaptureBacksOffAndResumesOnMovement() {
+        var policy = RouteCapturePolicy()
+        let session = UUID()
+        func fix(_ second: Double, latitude: Double = 43, accuracy: Double = 10) -> GeographySample {
+            GeographySample(timestamp: start.addingTimeInterval(second), received: start.addingTimeInterval(second), latitude: latitude, longitude: -80, accuracy: accuracy, session: session)
+        }
+        XCTAssertTrue(policy.moving)
+        policy.observe(fix(0), speed: 0)
+        policy.observe(fix(119), speed: 0)
+        XCTAssertTrue(policy.moving)
+        policy.observe(fix(120), speed: 0)
+        XCTAssertFalse(policy.moving)
+        policy.observe(fix(121), speed: 1.2)
+        XCTAssertTrue(policy.moving)
+        policy.observe(fix(130), speed: 0)
+        policy.observe(fix(251), speed: 0)
+        XCTAssertFalse(policy.moving)
+        policy.observe(fix(252, latitude: 43.002), speed: -1)
+        XCTAssertTrue(policy.moving)
+        policy.reset()
+        policy.observe(fix(0, accuracy: 80), speed: 0)
+        policy.observe(fix(120, accuracy: 80), speed: 0)
+        XCTAssertFalse(policy.moving, "Indoor readings can establish a stationary backoff without being drawn")
+        policy.observe(fix(121, accuracy: 1000), speed: 10)
+        XCTAssertFalse(policy.moving)
+    }
+    func testPoorSignalBackoffIsSeparateFromStationaryAndRecovers() {
+        var policy = RouteCapturePolicy()
+        let session = UUID()
+        func fix(_ second: Double, accuracy: Double) -> GeographySample {
+            GeographySample(timestamp: start.addingTimeInterval(second), received: start.addingTimeInterval(second), latitude: 43, longitude: -80, accuracy: accuracy, session: session)
+        }
+        policy.observe(fix(0, accuracy: 500), speed: -1)
+        policy.observe(fix(119, accuracy: 500), speed: -1)
+        XCTAssertTrue(policy.moving)
+        policy.observe(fix(120, accuracy: 500), speed: -1)
+        XCTAssertFalse(policy.moving)
+        XCTAssertTrue(policy.poorSignal)
+        policy.observe(fix(100, accuracy: 10), speed: 2)
+        XCTAssertTrue(policy.poorSignal, "Out-of-order fixes must not revive capture")
+        policy.observe(fix(121, accuracy: 80), speed: 2)
+        XCTAssertTrue(policy.poorSignal)
+        policy.observe(fix(122, accuracy: 10), speed: 2)
+        XCTAssertTrue(policy.moving)
+        XCTAssertFalse(policy.poorSignal)
+        policy.signalUnavailable()
+        XCTAssertTrue(policy.poorSignal)
+        policy.reset()
+        XCTAssertTrue(policy.moving)
+        XCTAssertFalse(policy.poorSignal)
+    }
+    func testRouteRetentionRejectsNoiseDuplicateFixesAndImpossibleJumps() {
+        let session = UUID()
+        let first = GeographySample(timestamp: start, received: start, latitude: 43, longitude: -80, accuracy: 10, session: session)
+        var next = first
+        XCTAssertTrue(RouteCapturePolicy.shouldKeep(first, after: nil))
+        XCTAssertFalse(RouteCapturePolicy.shouldKeep(next, after: first))
+        next.timestamp = start.addingTimeInterval(2)
+        XCTAssertFalse(RouteCapturePolicy.shouldKeep(next, after: first))
+        next.latitude += 0.0001
+        XCTAssertTrue(RouteCapturePolicy.shouldKeep(next, after: first))
+        next.longitude = 80
+        XCTAssertFalse(RouteCapturePolicy.shouldKeep(next, after: first))
+        next = first; next.timestamp = start.addingTimeInterval(10)
+        XCTAssertTrue(RouteCapturePolicy.shouldKeep(next, after: first))
+        next.accuracy = 100
+        XCTAssertFalse(RouteCapturePolicy.shouldKeep(next, after: nil))
+        next.accuracy = 10; next.latitude = .nan
+        XCTAssertFalse(RouteCapturePolicy.shouldKeep(next, after: nil))
+    }
+    func testPreciseRoutesKeepDenseTraceAndBreakSparseChords() {
+        let session = UUID()
+        let visits = [Visit(latitude: 43, longitude: -80, accuracy: 10, arrival: start, departure: start.addingTimeInterval(10)),
+                      Visit(latitude: 43.1, longitude: -80, accuracy: 10, arrival: start.addingTimeInterval(600))]
+        let times = [10.0, 15, 20, 60, 65]
+        var samples = times.map { time in GeographySample(timestamp: start.addingTimeInterval(time), received: start.addingTimeInterval(time), latitude: 43 + time / 100_000, longitude: -80, accuracy: 10, session: session) }
+        let window = DateInterval(start: start, duration: 600)
+        XCTAssertEqual(TravelPath.segments(visits: visits, samples: samples, window: window, precise: true).map(\.count), [3, 2])
+        samples[3].accuracy = 80
+        XCTAssertEqual(TravelPath.segments(visits: visits, samples: samples, window: window, precise: true).map(\.count), [3])
+        samples[3].accuracy = 10; samples[3].latitude = 43.004
+        // Plausible vehicle speed alone cannot justify a 400 m straight chord.
+        samples[4].latitude = 43.008
+        XCTAssertEqual(TravelPath.segments(visits: visits, samples: samples, window: window, precise: true).map(\.count), [3])
+    }
+    func testTripsDistinguishOutboundAndReturnEvenWithoutReliableReadings() {
+        let home = SavedPlace(name: "Home", latitude: 43, longitude: -80, radius: 150)
+        let work = SavedPlace(name: "Work", latitude: 43.1, longitude: -80, radius: 150)
+        let visits = [Visit(latitude: 43, longitude: -80, accuracy: 10, arrival: start, departure: start.addingTimeInterval(600), manualPlaceID: home.id),
+                      Visit(latitude: 43.1, longitude: -80, accuracy: 10, arrival: start.addingTimeInterval(1200), departure: start.addingTimeInterval(3600), manualPlaceID: work.id),
+                      Visit(latitude: 43, longitude: -80, accuracy: 10, arrival: start.addingTimeInterval(4200), manualPlaceID: home.id)]
+        let trips = TravelPath.trips(visits: visits, places: [home, work], samples: [], window: DateInterval(start: start, duration: 7200))
+        XCTAssertEqual(trips.map(\.title), ["Home → Work", "Work → Home"])
+        XCTAssertEqual(trips.map(\.ordinal), [0, 1])
+        XCTAssertEqual(Set(trips.map(\.id)).count, 2)
+        XCTAssertTrue(trips.allSatisfy { $0.segments.isEmpty })
+        XCTAssertEqual(trips.map { $0.interval.duration }, [600, 600])
+    }
+    func testRouteFilesAppendReloadAndRecoverInterruptedRecord() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = UUID()
+        let first = GeographySample(timestamp: start, received: start, latitude: 43, longitude: -80, accuracy: 10, session: session)
+        var second = first; second.id = UUID(); second.timestamp = start.addingTimeInterval(5)
+        try LocalRouteFiles.append([first], at: directory)
+        let file = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil).first)
+        let handle = try FileHandle(forWritingTo: file)
+        try handle.seekToEnd(); try handle.write(contentsOf: Data("{incomplete".utf8)); try handle.close()
+        try LocalRouteFiles.append([second], at: directory)
+        let loaded = try LocalRouteFiles.load(at: directory)
+        XCTAssertEqual(loaded.map(\.id), [first.id, second.id])
+        var nextDay = first; nextDay.id = UUID(); nextDay.timestamp = start.addingTimeInterval(86400)
+        try LocalRouteFiles.append([nextDay], at: directory)
+        XCTAssertEqual(try LocalRouteFiles.load(at: directory).count, 3)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil).count, 2)
+    }
+    func testTravelPathUsesOnlyBoundedTravelAndClipsPeriod() {
+        let session = UUID()
+        let visits = [Visit(latitude: 43, longitude: -80, accuracy: 10, arrival: start, departure: start.addingTimeInterval(600)),
+                      Visit(latitude: 43.01, longitude: -80, accuracy: 10, arrival: start.addingTimeInterval(1800))]
+        let samples = [300, 600, 900, 1200, 1500, 1800, 2100].map { second in
+            GeographySample(timestamp: start.addingTimeInterval(Double(second)), received: start.addingTimeInterval(Double(second)), latitude: 43 + Double(second) / 1_000_000, longitude: -80, accuracy: 20, session: session)
+        }
+        let paths = TravelPath.segments(visits: visits, samples: samples.reversed(), window: DateInterval(start: start.addingTimeInterval(900), end: start.addingTimeInterval(1500)))
+        XCTAssertEqual(paths.map { $0.map(\.timestamp) }, [[900, 1200, 1500].map { start.addingTimeInterval(Double($0)) }])
+        XCTAssertTrue(TravelPath.segments(visits: [visits[0]], samples: samples, window: DateInterval(start: start, duration: 3600)).isEmpty)
+    }
+    func testTravelPathDoesNotBridgeGapsRestartsOrBadFixes() {
+        let session = UUID()
+        let visits = [Visit(latitude: 43, longitude: -80, accuracy: 10, arrival: start, departure: start.addingTimeInterval(60)),
+                      Visit(latitude: 43.1, longitude: -80, accuracy: 10, arrival: start.addingTimeInterval(7200))]
+        func sample(_ second: Double, session: UUID, accuracy: Double = 20) -> GeographySample {
+            GeographySample(timestamp: start.addingTimeInterval(second), received: start.addingTimeInterval(second), latitude: 43 + second / 1_000_000, longitude: -80, accuracy: accuracy, session: session)
+        }
+        let other = UUID()
+        let samples = [sample(60, session: session), sample(120, session: session), sample(180, session: session, accuracy: 1000), sample(240, session: session), sample(300, session: session), sample(1800, session: session), sample(1860, session: session), sample(1920, session: other), sample(1980, session: other)]
+        let paths = TravelPath.segments(visits: visits, samples: samples, window: DateInterval(start: start, duration: 7200))
+        XCTAssertEqual(paths.map(\.count), [2, 2, 2, 2])
+        var invalid = sample(2040, session: other); invalid.latitude = .nan
+        var jump = sample(2100, session: other); jump.longitude = 100
+        XCTAssertEqual(TravelPath.segments(visits: visits, samples: samples + [invalid, jump], window: DateInterval(start: start, duration: 7200)).map(\.count), [2, 2, 2, 2])
+    }
     func testMapPlaceTotalsShareVisitDenominatorAndIncludeOngoing() {
         let home = SavedPlace(name: "Home", latitude: 0, longitude: 0, radius: 150)
         let work = SavedPlace(name: "Work", latitude: 1, longitude: 1, radius: 150)
@@ -274,15 +416,24 @@ final class RecapCoreTests: XCTestCase {
         XCTAssertEqual(notStarted.covered, 28800)
     }
     func testLayoutDefaultsPersistenceAndHiddenCards() {
-        XCTAssertEqual(InsightCard.decodeLayout(""), [.summary, .visits, .geography])
+        XCTAssertEqual(InsightCard.decodeLayout(""), [.placesMap, .summary, .visits, .geography])
         let custom: [InsightCard] = [.tags, .visits, .geography]
         XCTAssertEqual(InsightCard.decodeLayout(InsightCard.encodeLayout(custom)), custom)
         XCTAssertEqual(InsightCard.decodeLayout(InsightCard.encodeLayout([])), [])
-        XCTAssertEqual(InsightCard.decodeLayout("visits,visits,unknown,placesMap,countries"), [.visits, .geography])
+        XCTAssertEqual(InsightCard.decodeLayout("visits,visits,unknown,placesMap,countries"), [.visits, .placesMap, .geography])
         XCTAssertEqual(InsightCard.decodeLayout("continents,visits,countries,geography,tags"), [.geography, .visits, .tags])
         XCTAssertEqual(InsightCard.decodeLayout("summary,geography,countries,continents"), [.summary, .geography])
         XCTAssertEqual(InsightCard.decodeLayout("countries"), [.geography])
-        XCTAssertEqual(InsightCard.allCases, [.summary, .visits, .geography, .tags])
+        XCTAssertEqual(InsightCard.allCases, [.placesMap, .summary, .visits, .geography, .tags])
+    }
+    func testMapLayoutUpgradePreservesOrderAndAllowsHidingAfterUpgrade() {
+        XCTAssertEqual(InsightCard.addingMapToLayout(""), [.placesMap, .summary, .visits, .geography])
+        XCTAssertEqual(InsightCard.addingMapToLayout("tags,continents,visits,countries"), [.placesMap, .tags, .geography, .visits])
+        XCTAssertEqual(InsightCard.addingMapToLayout("summary,placesMap,geography"), [.placesMap, .summary, .geography])
+        XCTAssertEqual(InsightCard.addingMapToLayout("none"), [.placesMap])
+        let customized: [InsightCard] = [.geography, .summary]
+        XCTAssertEqual(InsightCard.decodeLayout(InsightCard.encodeLayout(customized)), customized)
+        XCTAssertEqual(InsightCard.decodeLayout("none"), [])
     }
     func testCountriesContinentsAndLegacyGeography() {
         let canada = Geography(city: "Waterloo", region: "ON", country: "Canada")

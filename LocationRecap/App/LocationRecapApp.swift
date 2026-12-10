@@ -19,7 +19,10 @@ import MapKit
             }.environmentObject(store)
                 .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in store.refresh() }
         }
-            .onChange(of: phase) { _, value in if value == .active { store.refresh(); Task { await store.resolveUnknown() } } }
+            .onChange(of: phase) { _, value in
+                if value == .active { store.refresh(); Task { await store.resolveUnknown() } }
+                if value == .background { store.persist() }
+            }
     }
 }
 func duration(_ seconds: Double) -> String {
@@ -40,8 +43,6 @@ struct ContentView: View {
             Dashboard(grain: $grain, selectedDate: $selectedDate, replay: $replay, includeTravel: $includeTravel).tabItem { Label("Recap", systemImage: "chart.bar.fill") }
             VisitList().tabItem { Label("Visits", systemImage: "mappin.and.ellipse") }
                 .badge(PendingVisits.count(store.data.visits, places: store.data.places))
-            MapDashboard(grain: $grain, selectedDate: $selectedDate, replay: $replay, includeTravel: $includeTravel)
-                .tabItem { Label("Map", systemImage: "map.fill") }
             SettingsView().tabItem { Label("Capture", systemImage: "location.fill") }
         }.tint(.teal)
     }
@@ -55,11 +56,16 @@ struct Dashboard: View {
     @State private var editingLayout = false
     @State private var choosingPeriod = false
     @State private var showingInfo = false
+    @State private var showingMap = false
+    @AppStorage("map.showTravelPath") private var showTravelPath = false
     @State private var showAllPlaces = false
     @State private var showAllGeography = false
     @State private var geographyLevel = 0
-    @AppStorage("recap.layout.v1") private var layoutValue = ""
-    private var cards: [InsightCard] { InsightCard.decodeLayout(layoutValue) }
+    @AppStorage("recap.layout.v1") private var previousLayoutValue = ""
+    @AppStorage("recap.layout.v2") private var layoutValue = ""
+    private var cards: [InsightCard] {
+        layoutValue.isEmpty ? InsightCard.addingMapToLayout(previousLayoutValue) : InsightCard.decodeLayout(layoutValue)
+    }
     private var layoutBinding: Binding<[InsightCard]> {
         Binding(get: { cards }, set: { layoutValue = InsightCard.encodeLayout($0) })
     }
@@ -129,10 +135,20 @@ struct Dashboard: View {
             }
             .sheet(isPresented: $editingLayout) { LayoutEditor(cards: layoutBinding) }
             .sheet(isPresented: $showingInfo) { RecapCalculationInfo() }
+            .fullScreenCover(isPresented: $showingMap) {
+                MapDashboard(grain: $grain, selectedDate: $selectedDate, replay: $replay, includeTravel: $includeTravel, showsCloseButton: true)
+            }
+            .onAppear {
+                if layoutValue.isEmpty { layoutValue = InsightCard.encodeLayout(InsightCard.addingMapToLayout(previousLayoutValue)) }
+            }
         }
     }
     @ViewBuilder private func insight(_ card: InsightCard, totals t: Totals, geography: GeographyTotals, visits: [Visit], places: [SavedPlace], window: DateInterval) -> some View {
         switch card {
+        case .placesMap:
+            RecapPlacesMap(items: PlaceMapItem.items(places: places, totals: t), total: t.accounted,
+                trips: showTravelPath ? TravelPath.trips(visits: visits, places: places, samples: replay == 0 ? (store.data.routeSamples ?? store.data.geographySamples ?? []) : Replay.geography(start: window.start), window: window) : [],
+                framingKey: "\(replay)-\(grain.rawValue)-\(window.start.timeIntervalSince1970)") { showingMap = true }
         case .summary:
             RecapSummary(totals: t, demo: replay != 0)
         case .visits:
@@ -797,6 +813,7 @@ struct SettingsView: View {
                 Section("Geography") {
                     LabeledContent("Sampler", value: store.geographyStatus)
                     LabeledContent("Location readings", value: "\(store.data.geographySamples?.count ?? 0)")
+                    LabeledContent("Route points", value: "\(store.data.routeSamples?.count ?? 0)")
                     if let repaired = store.data.supersededVisits, !repaired.isEmpty {
                         LabeledContent("Archived duplicate visits", value: "\(repaired.count)")
                     }
@@ -806,7 +823,7 @@ struct SettingsView: View {
                     if let resolved = store.data.geographySamples?.last(where: { $0.geography != nil }) {
                         Text("Last resolved geography: \(resolved.geography!.cityKey) at \(resolved.timestamp.formatted())").font(.caption)
                     }
-                    Text("Fresh readings establish a low-power monitored area, so city time can continue while stationary. Area exits and new readings update it. Time is estimated; delayed updates, restarts or unavailable monitoring can leave gaps. Low Power Mode uses coarser readings.").font(.caption).foregroundStyle(.secondary)
+                    Text("Fresh readings establish a low-power monitored area, so city time can continue while stationary. Area exits and new readings update it. Time is estimated; delayed updates, restarts or unavailable monitoring can leave gaps. Routes use best accuracy while moving, then reduce sampling at stops. Low Power Mode increases the movement filter from 5 m to 10 m.").font(.caption).foregroundStyle(.secondary)
                     Button(store.resolving ? "Resolving…" : "Retry unknown geography") { Task { await store.resolveUnknown() } }.disabled(store.resolving)
                 }
                 Section("Saved places") {
