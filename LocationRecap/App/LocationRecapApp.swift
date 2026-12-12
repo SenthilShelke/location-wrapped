@@ -162,7 +162,7 @@ struct Dashboard: View {
             .sheet(isPresented: $editingLayout) { LayoutEditor(cards: layoutBinding) }
             .sheet(isPresented: $showingInfo) { RecapCalculationInfo() }
             .fullScreenCover(isPresented: $showingMap) {
-                MapDashboard(grain: $grain, selectedDate: $selectedDate, replay: $replay, includeTravel: $includeTravel, showsCloseButton: true)
+                MapDashboard(grain: $grain, selectedDate: $selectedDate, replay: $replay, showsCloseButton: true)
             }
             .onAppear {
                 if layoutValue.isEmpty { layoutValue = InsightCard.encodeLayout(InsightCard.addingMapToLayout(previousLayoutValue)) }
@@ -172,7 +172,7 @@ struct Dashboard: View {
     @ViewBuilder private func insight(_ card: InsightCard, totals t: Totals, geography: GeographyTotals, visits: [Visit], places: [SavedPlace], window: DateInterval) -> some View {
         switch card {
         case .placesMap:
-            RecapPlacesMap(items: PlaceMapItem.items(places: places, totals: t), total: t.accounted,
+            RecapPlacesMap(items: PlaceMapItem.items(places: places, totals: t), total: t.tracked + t.travel,
                 trips: showTravelPath ? TravelPath.trips(visits: visits, places: places, samples: replay == 0 ? (store.data.routeSamples ?? store.data.geographySamples ?? []) : Replay.geography(start: window.start), window: window) : [],
                 framingKey: "\(replay)-\(grain.rawValue)-\(window.start.timeIntervalSince1970)") { showingMap = true }
         case .summary:
@@ -301,6 +301,7 @@ struct RecapPeriodControl: View {
     @Binding var selectedDate: Date
     let replay: Int
     let now: Date
+    var compact = false
     var choose: () -> Void
     var body: some View {
         HStack(spacing: 4) {
@@ -309,7 +310,7 @@ struct RecapPeriodControl: View {
             }.disabled(replay != 0).accessibilityLabel("Previous \(grain.rawValue.lowercased())")
             Button(action: choose) {
                 HStack(spacing: 8) {
-                    Text(replay == 0 ? RecapPeriodPicker.label(grain: grain, date: selectedDate) : replay == 1 ? "Sample day · demo" : "Travel replay · demo")
+                    Text(replay == 0 ? (compact && grain == .day ? selectedDate.formatted(.dateTime.month(.abbreviated).day().year()) : RecapPeriodPicker.label(grain: grain, date: selectedDate)) : replay == 1 ? "Sample day · demo" : "Travel replay · demo")
                         .font(.subheadline.weight(.semibold)).multilineTextAlignment(.center)
                     Image(systemName: "chevron.down").font(.caption2.weight(.bold))
                 }.frame(maxWidth: .infinity, minHeight: 44)

@@ -387,6 +387,17 @@ struct GeographySample: Codable, Identifiable {
 }
 /// Recorded travel traces only: no directions lookup or invented links across gaps.
 enum TravelPath {
+    static func cycledSelection(_ current: String?, ids: [String], step: Int) -> String? {
+        let count = ids.count + 1
+        let index = current.flatMap { ids.firstIndex(of: $0) }.map { $0 + 1 } ?? 0
+        let next = ((index + step) % count + count) % count
+        return next == 0 ? nil : ids[next - 1]
+    }
+    static func screenDistance(x: Double, y: Double, ax: Double, ay: Double, bx: Double, by: Double) -> Double {
+        let dx = bx - ax, dy = by - ay, lengthSquared = dx * dx + dy * dy
+        let t = lengthSquared > 0 ? max(0, min(1, ((x - ax) * dx + (y - ay) * dy) / lengthSquared)) : 0
+        return hypot(x - (ax + t * dx), y - (ay + t * dy))
+    }
     static func segments(visits: [Visit], samples: [GeographySample], window: DateInterval, precise: Bool = false) -> [[GeographySample]] {
         let intervals = Aggregation.travelIntervals(visits: visits, window: window)
         let ordered = samples.filter { $0.timestamp >= window.start && $0.timestamp <= window.end }.sorted { $0.timestamp < $1.timestamp }
@@ -427,6 +438,8 @@ struct TravelTrip: Identifiable {
     let destination: String
     let ordinal: Int
     let segments: [[GeographySample]]
+    var destinationLatitude: Double? = nil
+    var destinationLongitude: Double? = nil
     var title: String { "\(origin) → \(destination)" }
 }
 extension TravelPath {
@@ -443,9 +456,130 @@ extension TravelPath {
             let origin = canonical.filter { ($0.departure ?? .distantFuture) <= interval.start }.max { $0.departure! < $1.departure! }
             let destination = canonical.filter { ($0.arrival ?? .distantPast) >= interval.end }.min { $0.arrival! < $1.arrival! }
             let paths = segments.filter { ($0.first?.timestamp ?? .distantPast) >= interval.start && ($0.last?.timestamp ?? .distantFuture) <= interval.end }
-            return TravelTrip(interval: interval, origin: name(origin), destination: name(destination), ordinal: index, segments: paths)
+            return TravelTrip(interval: interval, origin: name(origin), destination: name(destination), ordinal: index, segments: paths, destinationLatitude: destination?.latitude, destinationLongitude: destination?.longitude)
         }
     }
+}
+/// Distance-based replay of a single supported segment. Separate segments are
+/// never concatenated, so playback cannot invent movement across a GPS gap.
+struct PathReplayGeometry {
+    struct Position {
+        let latitude: Double
+        let longitude: Double
+        let bearing: Double
+        let segmentIndex: Int
+        let segmentFraction: Double
+    }
+    let samples: [GeographySample]
+    let cumulative: [Double]
+    var distance: Double { cumulative.last ?? 0 }
+    var duration: Double { min(30, max(6, distance / 150)) }
+    init(samples: [GeographySample]) {
+        self.samples = samples
+        var sums: [Double] = []
+        var length = 0.0
+        for i in samples.indices {
+            if i > 0 { length += Matching.distance(samples[i - 1].latitude, samples[i - 1].longitude, samples[i].latitude, samples[i].longitude) }
+            sums.append(length)
+        }
+        cumulative = sums
+    }
+    static func eased(_ progress: Double) -> Double {
+        let p = max(0, min(1, progress))
+        return p * p * (3 - 2 * p)
+    }
+    private static func zoomEased(_ progress: Double) -> Double {
+        let t = max(0, min(1, progress)), shoulder = 0.85
+        if t <= shoulder { return pow(t, 2.5) }
+        // Match value and slope at the accelerating curve, then gently settle
+        // its final 15% to zero zoom velocity at the boundary/visit.
+        let u = (t - shoulder) / (1 - shoulder)
+        let a = pow(shoulder, 2.5), slope = 2.5 * pow(shoulder, 1.5) * (1 - shoulder)
+        return (2*u*u*u - 3*u*u + 1) * a + (u*u*u - 2*u*u + u) * slope + (-2*u*u*u + 3*u*u)
+    }
+    static func cameraDistance(progress: Double, close: Double, departure: Double, arrival: Double) -> Double {
+        let p = max(0, min(1, progress)), near = max(1, close)
+        let boundary = 0.3
+        let a: Double, b: Double, amount: Double
+        if p < boundary { a = max(near, departure); b = near; amount = zoomEased(p / boundary) }
+        else if p > 1 - boundary { a = near; b = max(near, arrival); amount = zoomEased((p - (1 - boundary)) / boundary) }
+        else { return near }
+        // Zoom is perceptually logarithmic. Both transitions start gently and
+        // increase their rate while marker motion accelerates/decelerates.
+        return exp(log(a) + (log(b) - log(a)) * amount)
+    }
+    func position(progress: Double) -> Position? {
+        guard samples.count >= 2, distance > 0 else { return nil }
+        let target = Self.eased(progress) * distance
+        var low = 1, high = cumulative.count - 1
+        while low < high {
+            let mid = (low + high) / 2
+            if cumulative[mid] < target { low = mid + 1 } else { high = mid }
+        }
+        let a = samples[low - 1], b = samples[low]
+        let length = cumulative[low] - cumulative[low - 1]
+        let t = length > 0 ? max(0, min(1, (target - cumulative[low - 1]) / length)) : 0
+        // Interpolate across the short longitude arc at the date line.
+        var delta = b.longitude - a.longitude
+        if delta > 180 { delta -= 360 }; if delta < -180 { delta += 360 }
+        var longitude = a.longitude + delta * t
+        if longitude > 180 { longitude -= 360 }; if longitude < -180 { longitude += 360 }
+        let radians = Double.pi / 180
+        let y = sin(delta * radians) * cos(b.latitude * radians)
+        let x = cos(a.latitude * radians) * sin(b.latitude * radians) - sin(a.latitude * radians) * cos(b.latitude * radians) * cos(delta * radians)
+        return Position(latitude: a.latitude + (b.latitude - a.latitude) * t, longitude: longitude,
+                        bearing: atan2(y, x) / radians, segmentIndex: low - 1, segmentFraction: t)
+    }
+}
+/// Camera ownership is independent of playback time. Explicit Free/Follow
+/// actions change ownership; returning to follow retains the browsed zoom.
+struct PathReplayCameraControl {
+    private(set) var follows = true
+    private(set) var zoomScale = 1.0
+    mutating func toggleFollowing(observedDistance: Double, cinematicDistance: Double) {
+        if follows { browse() }
+        else { follow(observedDistance: observedDistance, cinematicDistance: cinematicDistance) }
+    }
+    mutating func browse() { follows = false }
+    mutating func adjustZoom(observedDistance: Double, cinematicDistance: Double) {
+        guard observedDistance.isFinite, cinematicDistance.isFinite, observedDistance > 0, cinematicDistance > 0 else { return }
+        zoomScale = max(0.05, min(1000, observedDistance / cinematicDistance))
+    }
+    mutating func follow(observedDistance: Double, cinematicDistance: Double) {
+        adjustZoom(observedDistance: observedDistance, cinematicDistance: cinematicDistance)
+        follows = true
+    }
+}
+/// Replay camera updates wait until the fullscreen transition has finished
+/// and the drawable size has remained stable. This never advances replay time.
+struct PathReplayLayoutGate {
+    private var width = 0.0
+    private var height = 0.0
+    private var changedAt = 0.0
+    private var notBefore = 0.0
+    mutating func restart(at time: Double) { notBefore = time + 0.55 }
+    mutating func observe(width: Double, height: Double, at time: Double) {
+        guard width.isFinite, height.isFinite, time.isFinite else { return }
+        if abs(self.width - width) > 0.1 || abs(self.height - height) > 0.1 {
+            self.width = width; self.height = height; changedAt = time
+        }
+    }
+    func ready(at time: Double) -> Bool {
+        width > 0 && height > 0 && time.isFinite && time >= notBefore && time - changedAt >= 0.15
+    }
+}
+/// A pauseable virtual clock; speed changes affect future deltas only.
+struct PathReplayClock {
+    private(set) var elapsed = 0.0
+    private var lastWallTime: Double?
+    mutating func tick(at time: Double, speed: Int) -> Double {
+        guard time.isFinite else { return elapsed }
+        if let lastWallTime { elapsed += max(0, time - lastWallTime) * Double(max(1, min(5, speed))) }
+        lastWallTime = max(lastWallTime ?? time, time)
+        return elapsed
+    }
+    mutating func pause() { lastWallTime = nil }
+    mutating func nextPhase() { elapsed = 0 }
 }
 /// Pure capture policy: high accuracy while moving, back off after two minutes
 /// of supporting stationary readings. No motion permission or timers polling GPS.

@@ -1,6 +1,7 @@
 import XCTest
 @testable import RecapCore
 final class RecapCoreTests: XCTestCase {
+    let start = ISO8601DateFormatter().date(from: "2026-11-01T00:00:00Z")!
     func testHomeMigrationPreservesPlaceAndVisitIdentity() throws {
         var a = Archive()
         let home = SavedPlace(name: " HOME ", latitude: 43, longitude: -80, radius: 250, tags: ["Family"])
@@ -90,7 +91,184 @@ final class RecapCoreTests: XCTestCase {
         if case .duplicate(let id) = result { XCTAssertEqual(id, places[0].id) } else { XCTFail("Home role should be reused") }
         XCTAssertEqual(places.count, 1)
     }
-    let start = ISO8601DateFormatter().date(from: "2026-11-01T00:00:00Z")!
+    func testReplayWaitsForFullscreenTransitionAndStableDrawableSize() {
+        var gate = PathReplayLayoutGate()
+        gate.restart(at: 10)
+        gate.observe(width: 393, height: 429, at: 10)
+        XCTAssertFalse(gate.ready(at: 10.4))
+        gate.observe(width: 393, height: 700, at: 10.45)
+        XCTAssertFalse(gate.ready(at: 10.56))
+        XCTAssertTrue(gate.ready(at: 10.61))
+        gate.observe(width: 393, height: 800, at: 11)
+        XCTAssertFalse(gate.ready(at: 11.1))
+        XCTAssertTrue(gate.ready(at: 11.2))
+        gate.restart(at: 12)
+        XCTAssertFalse(gate.ready(at: 12.3))
+        XCTAssertTrue(gate.ready(at: 12.6))
+    }
+    func testReplayLayoutGateRejectsEmptyOrInvalidViewport() {
+        var gate = PathReplayLayoutGate()
+        XCTAssertFalse(gate.ready(at: 10))
+        gate.observe(width: .nan, height: 500, at: 10)
+        XCTAssertFalse(gate.ready(at: 11))
+        gate.observe(width: 393, height: 0, at: 11)
+        XCTAssertFalse(gate.ready(at: 12))
+    }
+    func testExplicitFreeCameraTogglePreservesPlaybackProgressAndZoom() {
+        var camera = PathReplayCameraControl()
+        var clock = PathReplayClock()
+        _ = clock.tick(at: 10, speed: 1)
+        XCTAssertEqual(clock.tick(at: 12, speed: 1), 2)
+        camera.toggleFollowing(observedDistance: 800, cinematicDistance: 800)
+        XCTAssertFalse(camera.follows)
+        // A new segment does not reset this independent camera state.
+        clock.nextPhase()
+        XCTAssertFalse(camera.follows)
+        _ = clock.tick(at: 15, speed: 1)
+        XCTAssertEqual(clock.tick(at: 17, speed: 1), 5)
+        camera.toggleFollowing(observedDistance: 4000, cinematicDistance: 1000)
+        XCTAssertTrue(camera.follows)
+        XCTAssertEqual(camera.zoomScale, 4)
+        XCTAssertEqual(clock.elapsed, 5)
+    }
+    func testReplayCameraZoomAndBrowsingDoNotChangePlaybackClock() {
+        var camera = PathReplayCameraControl()
+        var clock = PathReplayClock()
+        _ = clock.tick(at: 10, speed: 2)
+        _ = clock.tick(at: 12, speed: 2)
+        camera.adjustZoom(observedDistance: 2500, cinematicDistance: 500)
+        XCTAssertTrue(camera.follows)
+        XCTAssertEqual(camera.zoomScale, 5)
+        camera.browse()
+        XCTAssertFalse(camera.follows)
+        XCTAssertEqual(clock.tick(at: 13, speed: 2), 6)
+        camera.follow(observedDistance: 4000, cinematicDistance: 1000)
+        XCTAssertTrue(camera.follows)
+        XCTAssertEqual(camera.zoomScale, 4)
+        XCTAssertEqual(clock.tick(at: 14, speed: 2), 8)
+    }
+    func testReplayCameraRejectsInvalidZoomAndBoundsScale() {
+        var camera = PathReplayCameraControl()
+        camera.adjustZoom(observedDistance: .nan, cinematicDistance: 500)
+        camera.adjustZoom(observedDistance: 200, cinematicDistance: 0)
+        XCTAssertEqual(camera.zoomScale, 1)
+        camera.adjustZoom(observedDistance: 1, cinematicDistance: 1000)
+        XCTAssertEqual(camera.zoomScale, 0.05)
+        camera.adjustZoom(observedDistance: 2_000_000, cinematicDistance: 1)
+        XCTAssertEqual(camera.zoomScale, 1000)
+        camera.browse()
+        camera.follow(observedDistance: .infinity, cinematicDistance: 500)
+        XCTAssertTrue(camera.follows)
+        XCTAssertEqual(camera.zoomScale, 1000)
+    }
+    func testReplayClockPreservesProgressWhilePausedAndChangesSpeedInPlace() {
+        var clock = PathReplayClock()
+        XCTAssertEqual(clock.tick(at: 100, speed: 1), 0)
+        XCTAssertEqual(clock.tick(at: 102, speed: 1), 2)
+        clock.pause()
+        XCTAssertEqual(clock.tick(at: 1000, speed: 1), 2, "Resume cannot count paused wall time")
+        XCTAssertEqual(clock.tick(at: 1001, speed: 3), 5)
+        XCTAssertEqual(clock.tick(at: 1002, speed: 5), 10)
+        XCTAssertEqual(clock.tick(at: 1003, speed: 99), 15)
+        XCTAssertEqual(clock.tick(at: 1004, speed: 0), 16)
+        XCTAssertEqual(clock.tick(at: 1003, speed: 5), 16)
+        XCTAssertEqual(clock.tick(at: 1005, speed: 1), 17)
+        clock.nextPhase()
+        XCTAssertEqual(clock.elapsed, 0)
+        XCTAssertEqual(clock.tick(at: 1006, speed: 1), 1)
+        clock.pause()
+        XCTAssertEqual(clock.tick(at: 2000, speed: 5), 1)
+    }
+    func testReplayZoomRunsWithDepartureAndArrivalAndAcceleratesItsRate() {
+        func zoom(_ p: Double) -> Double { PathReplayGeometry.cameraDistance(progress: p, close: 500, departure: 2000, arrival: 3000) }
+        XCTAssertEqual(zoom(0), 2000, accuracy: 0.000001)
+        XCTAssertEqual(zoom(0.3), 500, accuracy: 0.000001)
+        XCTAssertEqual(zoom(0.5), 500, accuracy: 0.000001)
+        XCTAssertEqual(zoom(0.7), 500, accuracy: 0.000001)
+        XCTAssertEqual(zoom(1), 3000, accuracy: 0.000001)
+        XCTAssertEqual(zoom(-1), zoom(0))
+        XCTAssertEqual(zoom(2), zoom(1))
+        let earlyDeparture = log(zoom(0.01)) - log(zoom(0.02))
+        let lateDeparture = log(zoom(0.25)) - log(zoom(0.26))
+        XCTAssertGreaterThan(lateDeparture, earlyDeparture * 10)
+        let earlyArrival = log(zoom(0.72)) - log(zoom(0.71))
+        let lateArrival = log(zoom(0.96)) - log(zoom(0.95))
+        XCTAssertGreaterThan(lateArrival, earlyArrival * 10)
+        XCTAssertLessThan(zoom(0.2), zoom(0.1))
+        XCTAssertGreaterThan(zoom(0.9), zoom(0.8))
+    }
+    func testReplayZoomSettlesWithoutVelocityJumpsAtBoundaries() {
+        func value(_ p: Double) -> Double { log(PathReplayGeometry.cameraDistance(progress: p, close: 500, departure: 2000, arrival: 3000)) }
+        let h = 0.00001
+        XCTAssertLessThan(abs(value(0.3) - value(0.3 - h)) / h, 0.02)
+        XCTAssertLessThan(abs(value(1) - value(1 - h)) / h, 0.02)
+        for boundary in [0.255, 0.955] {
+            let left = (value(boundary) - value(boundary - h)) / h
+            let right = (value(boundary + h) - value(boundary)) / h
+            XCTAssertEqual(left, right, accuracy: 0.02)
+        }
+        let outgoing = (0...30).map { value(Double($0) / 100) }
+        let incoming = (70...100).map { value(Double($0) / 100) }
+        XCTAssertEqual(outgoing, outgoing.sorted(by: >))
+        XCTAssertEqual(incoming, incoming.sorted())
+    }
+    func testReplayEasingAcceleratesAndDeceleratesAtStops() {
+        XCTAssertEqual(PathReplayGeometry.eased(-1), 0)
+        XCTAssertEqual(PathReplayGeometry.eased(2), 1)
+        XCTAssertEqual(PathReplayGeometry.eased(0.5), 0.5, accuracy: 0.0001)
+        let startStep = PathReplayGeometry.eased(0.01) - PathReplayGeometry.eased(0)
+        let middleStep = PathReplayGeometry.eased(0.51) - PathReplayGeometry.eased(0.5)
+        let endStep = PathReplayGeometry.eased(1) - PathReplayGeometry.eased(0.99)
+        XCTAssertLessThan(startStep, middleStep / 20)
+        XCTAssertEqual(startStep, endStep, accuracy: 0.000001)
+        let steps = (0...100).map { PathReplayGeometry.eased(Double($0) / 100) }
+        XCTAssertEqual(steps, steps.sorted())
+    }
+    func testReplayInterpolatesByDistanceAndPreservesRecordedEndpoints() throws {
+        let session = UUID()
+        func point(_ longitude: Double) -> GeographySample {
+            GeographySample(timestamp: start, received: start, latitude: 0, longitude: longitude, accuracy: 10, session: session)
+        }
+        let geometry = PathReplayGeometry(samples: [point(0), point(0.001), point(0.01)])
+        XCTAssertEqual(try XCTUnwrap(geometry.position(progress: 0.5)).longitude, 0.005, accuracy: 0.000001)
+        XCTAssertEqual(try XCTUnwrap(geometry.position(progress: -1)).longitude, 0)
+        XCTAssertEqual(try XCTUnwrap(geometry.position(progress: 2)).longitude, 0.01, accuracy: 0.000000001)
+        XCTAssertEqual(try XCTUnwrap(geometry.position(progress: 0.5)).bearing, 90, accuracy: 0.000001)
+        XCTAssertGreaterThanOrEqual(geometry.duration, 6)
+        XCTAssertLessThanOrEqual(geometry.duration, 30)
+    }
+    func testReplayHandlesDateLineAndDegenerateSegments() throws {
+        let session = UUID()
+        func point(_ longitude: Double) -> GeographySample {
+            GeographySample(timestamp: start, received: start, latitude: 0, longitude: longitude, accuracy: 10, session: session)
+        }
+        let geometry = PathReplayGeometry(samples: [point(179.9995), point(-179.9995)])
+        XCTAssertGreaterThan(abs(try XCTUnwrap(geometry.position(progress: 0.5)).longitude), 179.999)
+        XCTAssertLessThan(geometry.distance, 120)
+        XCTAssertNil(PathReplayGeometry(samples: []).position(progress: 0.5))
+        XCTAssertNil(PathReplayGeometry(samples: [point(0)]).position(progress: 0.5))
+        XCTAssertNil(PathReplayGeometry(samples: [point(0), point(0)]).position(progress: 0.5))
+        let repeated = PathReplayGeometry(samples: [point(0), point(0), point(0.001), point(0.001)])
+        XCTAssertEqual(try XCTUnwrap(repeated.position(progress: 1)).longitude, 0.001, accuracy: 0.000001)
+    }
+    func testTripCarouselCyclesThroughAllTripsAndWraps() {
+        let ids = ["outbound", "return"]
+        XCTAssertEqual(TravelPath.cycledSelection(nil, ids: ids, step: 1), "outbound")
+        XCTAssertEqual(TravelPath.cycledSelection("outbound", ids: ids, step: 1), "return")
+        XCTAssertNil(TravelPath.cycledSelection("return", ids: ids, step: 1))
+        XCTAssertEqual(TravelPath.cycledSelection(nil, ids: ids, step: -1), "return")
+        XCTAssertNil(TravelPath.cycledSelection("outbound", ids: ids, step: -1))
+        XCTAssertNil(TravelPath.cycledSelection(nil, ids: [], step: 1))
+        XCTAssertNil(TravelPath.cycledSelection("removed", ids: [], step: -1))
+        XCTAssertEqual(TravelPath.cycledSelection("removed", ids: ids, step: 1), "outbound")
+    }
+    func testRouteTapDistanceUsesSegmentRatherThanInfiniteLine() {
+        XCTAssertEqual(TravelPath.screenDistance(x: 50, y: 12, ax: 0, ay: 0, bx: 100, by: 0), 12, accuracy: 0.001)
+        XCTAssertEqual(TravelPath.screenDistance(x: -3, y: 4, ax: 0, ay: 0, bx: 100, by: 0), 5, accuracy: 0.001)
+        XCTAssertEqual(TravelPath.screenDistance(x: 103, y: 4, ax: 0, ay: 0, bx: 100, by: 0), 5, accuracy: 0.001)
+        XCTAssertEqual(TravelPath.screenDistance(x: 3, y: 4, ax: 0, ay: 0, bx: 0, by: 0), 5, accuracy: 0.001)
+        XCTAssertEqual(TravelPath.screenDistance(x: 20, y: 20, ax: 0, ay: 0, bx: 40, by: 40), 0, accuracy: 0.001)
+    }
     func testRouteCaptureBacksOffAndResumesOnMovement() {
         var policy = RouteCapturePolicy()
         let session = UUID()

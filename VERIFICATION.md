@@ -229,3 +229,130 @@ Build output had an informational App Intents metadata warning because this app 
 - Added matching AccurateTravelPaths temporary precision purpose dictionary, refreshed all build configurations' location usage strings and bundled/generated privacy text. Background location capability retained.
 - PASS: final physical-iOS SDK Swift typecheck, Info.plist/project plist lint and git diff whitespace check. No core model changes in this step; previous 61 core tests remain applicable. Independent source review passes after fixing interrupted-setup persistence and Allow Once/precision ordering. Runtime permission-sheet timing on a fresh installation is unverified: no phone permission reset or app deletion, and no Simulator run per owner request. TestFlight rollout remains a separate upload.
 - PASS: signed Debug update installed; Xcode reports Running LocationRecap on Senthil’s iPhone. Executable is newer than all final Swift edits; built Info.plist contains both location permission strings and AccurateTravelPaths temporary-precision dictionary. TestFlight unchanged. Existing phone permissions/history were not reset.
+
+## Map carousel, route tapping and optional percentage bubbles · 2026-12-10
+
+- Map calculations now always include visit + travel time. Removed expanded-map Include travel time binding/toggle; main Recap toggle retains its existing behavior. Compact map denominator also uses tracked + travel, so opening the expanded map does not change percentages.
+- Added shared local map.showPlacePercentages preference, off initially. Both map sizes use small selected-state place dots / numbered cluster markers when off; names/percentage bubbles return when on. Place chooser/details retain two-decimal percentages and accessible alternate navigation.
+- Replaced All trips menu with 44-point previous/next buttons and an adjustable carousel, cycling All trips → chronological trips → All trips in either direction. Path taps hit-test actual screen-space segments within 22 points, set the same selection state, fade alternative trips, and keep the viewport through footer/layout changes. Repeated taps on overlapping traces select alternate trip candidates. Native place/cluster selection clears conflicting trip state.
+- Removed recorded-points/direction/gaps explanation, percentage-basis footer, and empty place-tap instruction. Tightened lower-panel spacing/padding to leave more map area. Kept concise selected-trip time/no-path status, actual place details, and travel/unassigned values.
+- PASS: 63 core XCTest cases, including carousel All trips/wrapping/stale/empty IDs and route-hit distance for perpendicular/end-point/degenerate segments. Final physical-iOS SDK Swift typecheck and whitespace check pass. Source-only independent review scores native place conflict, viewport preservation and selected dot indication resolved. No Simulator run or current-render/gesture pass; physical path tapping, visual sizing and VoiceOver need hardware confirmation.
+- PASS: final signed Debug update installed; Xcode reports Running LocationRecap on Senthil’s iPhone. Device executable timestamp is newer than all final Swift edits. No history replacement, permission reset, TestFlight upload or Simulator run.
+
+## Animated map replay · 2026-12-11
+
+- Added native 44-point play/stop control to expanded map, available for supported route geometry even with no saved places. Starting playback enables path visibility and plays all nonzero supported segments in chronological trip order; carousel and color emphasis follow the active trip. No capture/assignment/accounting/history mutation.
+- Foundation PathReplayGeometry computes cumulative-distance progress with smoothstep acceleration/deceleration and 6–30-second compressed segment timing. Coordinates interpolate only within each supported segment, including short-arc date-line handling. Invalid/zero-length geometry is skipped; gaps hide/cut the marker instead of drawing or animating invented travel.
+- One CADisplayLink requests 30 fps for native marker/camera updates. A neutral SF Symbol navigation marker rotates along the segment bearing. Departure zoom precedes movement; trip completion holds the endpoint for 0.3 seconds, animates to a destination/neighborhood overview through the shared point/cluster fit helper, holds 0.85 seconds, and then zooms in for the next leg. Overview minimum span guarantees a pullback relative to the follow view.
+- Stop/restart uses UUID-guarded callbacks and invalidates the old display link. Navigation, gestures, period picker, path hiding, backgrounding, dismissal and representable dismantle stop playback. Routine map fitting yields while replay is active; per-minute data updates preserve the replay annotation. Reduce Motion uses a stationary segment overview instead of continuous camera following.
+- PASS: 66 XCTest cases, zero failures. Added easing endpoint/monotonicity, distance interpolation, recorded endpoint/bearing, date-line and empty/repeated-coordinate cases. An initial exact floating-point endpoint assertion failed; corrected it to a numeric tolerance and confirmed a passing rerun. Final physical-iOS SDK Swift typecheck and whitespace check pass.
+- Independent motion source review scores its sole reported stop-before-pullback sequencing fix resolved, bounded source disposition ship. No Simulator run or new motion captures per owner preference. Hardware frame pacing, camera/marker synchronization, reduced-motion appearance and actual interaction interruption remain unmeasured; source/test success does not establish cinematic smoothness.
+- PASS: final signed Debug update installed; Xcode reports Running LocationRecap on Senthil’s iPhone. Device executable timestamp is newer than all final Swift edits. Personal history and permissions retained; TestFlight was not updated.
+
+## Immersive replay, resumable pause and speed controls · 2026-12-11
+
+- Added shared playback activity state: while playing, header/footer slide out, navigation/status chrome hides, map extends through safe areas, and all map interaction/dismissal is disabled. Only the compact top-right play/pause and checked 1×–5× native speed menu remain. Pause restores controls; completion also restores controls. Top/trailing device safe insets protect the playback capsule. Apple map attribution remains rendered by MapKit.
+- Replay UUID, snapshot leg index, phase, virtual elapsed time, current coordinate and marker remain alive when paused. Display link stops; resume restarts frame delivery without including paused wall time or resetting progress. Speed changes scale subsequent moving-phase deltas only (1–5 clamp); brief framing and stop beats retain their UI durations. Explicit navigation/dismissal ends a session; backgrounding pauses.
+- Replaced KVO-driven map annotation with one noninteractive screen-layer UIView marker centered while following; marker is not translated through repeated annotation animations. Camera and marker progress update in a disabled-actions transaction, requesting up to 60 fps. This targets the observed duplicate/blur effect but does not establish measured crispness.
+- Departure zoom-in and arrival zoom-out run concurrently with eased distance movement. Logarithmic zoom accelerates through the first/last 30% of each segment; matched Hermite shoulders settle its endpoint velocity to zero. Initial/gap framing interpolates camera center/distance. Same point/cluster framing geometry supplies neighborhood zoom bounds. Unknown gaps remain cuts; no invented route connections.
+- Live Reduce Motion changes update the coordinator without resetting playback; enabling it frames the active segment and removes continuous follow. Header/footer use opacity instead of slides under Reduce Motion.
+- PASS: 69 core XCTest cases, zero failures, including retained elapsed time across pause, speed changes/clamps, out-of-order timestamps, simultaneous zoom bounds/rate, zero endpoint zoom velocity and matched derivatives. Physical-iOS SDK Swift typecheck and whitespace check pass. Independent motion review scores zoom continuity and live Reduce Motion fixes resolved at source scope.
+- No Simulator or new motion captures per owner preference. Fullscreen safe areas, exiting-bar hit behavior, physical pause/resume, ghosting, perceived camera easing and actual frame pacing remain hardware-verification items. Capture/history/permissions and TestFlight distribution were not changed by playback UI work.
+- PASS: signed Debug build installed and Xcode reports Running LocationRecap on Senthil’s iPhone. Physical-device executable timestamp is newer than all final Swift edits; no history replacement or permission reset.
+
+### December 11 — replay map navigation
+
+- Enabled native pan/zoom during playback; pinch retains follow at adjusted scale, one-finger pan/double-tap enters free browsing, and Follow returns without resetting the replay clock. Offscreen markers hide and gesture observers clean up on dismantle.
+- Core suite: 71 tests passed, including independent camera/clock state and invalid/bounded zoom inputs. Physical iPhone SDK typecheck passed.
+- Native gesture arbitration and camera smoothness still require owner confirmation on the physical phone; no Simulator run requested.
+- Independent source review found a paused Follow transition timing issue; resuming now restarts the pending handoff from the current camera. Post-fix source verdict found no remaining material blocker; native gesture behavior remains unverified.
+- Xcode rebuilt and launched the local Debug app on Senthil’s iPhone. The built executable is newer than all Swift source files. No TestFlight upload performed.
+
+### December 12 — Home role and local visit notifications
+
+- 78 core tests passed. Added checks for Home migration/identity and metadata preservation, no fabricated unset circle, reuse, custom Home role, three-night and daytime/tie suppression, and no duplicate alerts on departure/history.
+- Physical iPhone SDK typecheck passed before final fresh-install interruption guard; final check and signed install recorded below.
+- Source flow handles denied notification access, local preference, foreground presentation, visit deep link and one persisted alert identity per new reconciled arrival. Fresh install remains recognizable if interrupted before location setup.
+- New-install prompt sequence, actual CLVisit-triggered notification delivery, notification taps after cold launch, and visual house markers require device/field confirmation. No Simulator requested; no TestFlight upload.
+- Final physical iPhone SDK typecheck and diff whitespace check passed. Xcode rebuilt and launched the local Debug app on Senthil’s iPhone; executable timestamp is newer than all Swift source. Fresh permission prompts and real alert delivery remain owner checks.
+
+### December 12 — physical-phone map graphics abort
+
+- Inspected Xcode while owner reported a frozen app. Physical-device process was stopped at SIGABRT, main thread, with MetalTools `MTLDebugDevice notifyExternalReferencesNonZeroOnDealloc` asserting that a CAMetalLayer Display Drawable texture was destroyed before its command buffer completed (1179×1286). No Swift exception or persisted-history decoding error was reported.
+- Applied a local-run workaround in the shared Debug scheme: disable Metal API Validation (`enableGPUValidationMode="1"`). This removes the injected validation abort for local field testing; it is not proof that the underlying map resource lifetime issue is repaired. No archive, TestFlight signing, capture, permission, or history change.
+- Scheme XML parsed and its Debug-only launch setting was asserted. Core tests were not repeated for this scheme-only change. Device relaunch result follows below.
+- Xcode installed and relaunched the local app on Senthil’s iPhone; subsequent debugger state shows Running rather than Paused/SIGABRT. Owner still needs to confirm touch responsiveness and revisit the triggering map transition.
+
+### December 12 — pending-only notification correction
+
+- Notification eligibility now uses PendingVisits.needsName, matching the Visits badge: saved-place assignments (including Home), Miscellaneous, and explicit No saved place stay quiet. Ambiguous/unassigned new arrivals remain eligible once; completed departure updates/history still do not backfill alerts.
+- Recheck current assignment and enabled preference after awaiting system notification settings, so naming a visit during scheduling suppresses its alert. Capture label changed to Pending visit alerts; local alert copy requests assignment.
+- 79 tests passed, including automatic Home/store matching, manual saved-place assignment, ambiguity, Miscellaneous, and dismissed visits. Physical iPhone SDK typecheck and diff whitespace check passed.
+- Xcode installed and launched the updated local app on Senthil’s iPhone; binary is newer than all Swift source. TestFlight unchanged.
+
+### December 12 — explicit replay Free/Follow correction
+
+- Owner hardware feedback: native pinch/pan did not reliably release the per-frame follow camera. Removed reliance on discovering MapKit internal gesture recognizers and their callbacks.
+- HUD now explicitly toggles Free / Follow. Free releases all replay camera writes and enables native scroll/zoom; Follow animates back at the browsed zoom. Mode persists across segments and pause/resume; marker projects geographically in Free. Following gates native camera gestures so they cannot fight automatic updates.
+- 80 core tests passed, including explicit camera toggling independent of elapsed progress and segment changes. Physical iPhone SDK typecheck and diff whitespace check passed. Native gesture feel remains an owner phone check; no Simulator run.
+- Xcode rebuilt, installed and launched the local app on Senthil’s iPhone. Executable is newer than all Swift source. No TestFlight upload.
+- Icon-only Free/Follow follow-up: physical SDK typecheck passed; Xcode installed and launched updated local app on Senthil’s iPhone. Both targets retain 44-point touch areas and spoken action/mode labels; no behavior change or repeated core tests.
+
+### December 12 — satellite map style
+
+- Added persistent standard/satellite switch shared between expanded map and minimap. Uses MKHybridMapConfiguration realistic elevation, road labels and initial 45° pitch; standard mode resets pitch to zero. Playback camera respects satellite pitch, and Free mode retains native pan/zoom/pitch.
+- Grouped style/camera controls horizontally with icon-only 44-point targets, native material, divider and spoken action/state. Globe enters satellite; folded map returns to standard.
+- Physical iPhone SDK typecheck and diff whitespace check passed for initial implementation; final build/install follows. No data migration or core algorithm changes, so core tests not repeated. Actual imagery, terrain and gesture rendering remain physical-device checks.
+- Final iPhone SDK typecheck passed. Xcode built, installed and launched the local app on Senthil’s iPhone; binary is newer than all Swift source. Native satellite imagery/control appearance not visually verified by agent; owner phone trial remains. TestFlight unchanged.
+
+### December 12 — map rotation correction
+
+- Removed the explicit rotation lock on native maps. Both standard and satellite maps (including minimap) permit two-finger rotation in ordinary browsing and replay Free mode. Following still owns the camera until Free is selected. Satellite pitch follows the same interaction ownership.
+- Replay marker bearing now accounts for the browsed map heading, including camera-only changes while paused. Physical iPhone SDK typecheck and diff whitespace check passed. Native rotation feel remains a physical-phone check.
+- Xcode rebuilt, installed and launched the local rotation update on Senthil’s iPhone; executable newer than all Swift source. TestFlight unchanged.
+
+### December 12 — rotated satellite to replay crash
+
+- Owner reproduced rotating satellite 3D, then pressing Play. Xcode again stopped the physical-device process at SIGABRT with MetalTools reporting a CAMetalLayer Display Drawable destroyed before command-buffer completion (1179×1286).
+- Corrected prior workaround verification: the on-disk scheme setting was disabled, but Xcode's active scheme editor still showed API Validation checked. Used Product → Scheme → Edit Scheme → Run → Diagnostics, toggled it off and observed Value 0, then saved. Previous “Running” observations did not establish that the diagnostic was disabled.
+- Added replay startup/resize gate: wait through the 0.55-second fullscreen transition and 150ms of stable nonzero map bounds before advancing replay or writing camera frames; resize waits pause virtual time. Follow handoff preserves the browsed heading rather than forcing north during the resize.
+- 82 tests passed, including gate timing, subsequent resize, resume delay, empty/invalid viewports. Physical iPhone SDK typecheck and diff whitespace check passed. These tests do not prove Metal resource lifetime correctness; exact rotated-phone reproduction remains a device confirmation.
+- Independent source review identified early Reduce Motion fits bypassing the gate and a discontinuity when re-enabling normal motion. Both fixed: static fits defer until gate ready; normal motion snapshots recentering only while following. Post-fix source verdict: ship within reviewed handoff scope, with no physical crash-resolution claim. Final iPhone SDK typecheck and whitespace check passed.
+- Xcode rebuilt, installed and launched the corrected local replay build on Senthil’s iPhone; executable is newer than all Swift source. Observed Running, without a new assertion during launch. Exact rotate-satellite → Play sequence and gestures still require owner confirmation. TestFlight unchanged.
+
+### December 12 — choose place then previous day crash
+
+- Physical process stopped at an uncaught NSInvalidArgumentException: PlaceMapAnnotation received `memberAnnotations`, a selector belonging to MKClusterAnnotation. Call stack passed through MKMapView camera fitting, fitCoordinates, fitIfNeeded and updateUIView. This is distinct from the earlier Metal assertion. Native API Validation was observed off in the active scheme.
+- Ordinary places and clusters previously shared one registered view class/reuse identifier and changed clustering role while reused. Split into dedicated ordinary/cluster classes and Apple's separate default reuse IDs; cluster views remain non-clustering. Added a Debug type/pool assertion.
+- Retain unchanged annotation objects, update their totals/content in place, deselect before period/removal changes, and add/remove only membership or coordinate changes. Refresh visible views via weak references. Scope selection/focus/viewport preservation to the selected period so prior-day selection cannot leak into the next native update.
+- Both normal and DEBUG iPhone SDK typechecks passed before device fixture run; final release-path check recorded below. No Core algorithm changes or repeated Core suite.
+- Replaced the existing DEBUG-only --map-cluster-preview fixture with a 20-step synthetic 3D stress sequence: alternate focused place/period overview, vary members so a cluster becomes a single place and back, toggle percentage rendering. Shared-scheme argument enabled temporarily through Xcode. Physical device console reported steps 1 through 20 and MAP_ANNOTATION_REGRESSION_PASSED; Xcode remained Running. This does not prove every real-history map sequence is covered.
+- Disabled fixture flag in the active scheme after testing; on-disk flag asserted NO. The fixture never writes synthetic visits/places to history and is excluded from Release. Restoring normal app session.
+- Final non-DEBUG iPhone SDK typecheck and whitespace check passed. Xcode relaunched normal local app on Senthil’s iPhone, with no fixture-start log and no new exception during launch; executable newer than all Swift source. TestFlight unchanged.
+
+### December 12 — recorded 3D marker drift and tile loading
+
+- Inspected owner's 34.27s recording with Video Understanding: overview from 0–26.67s, then separately 29–34s after a final-page decode failure. Frames around 16.67s show marker offset; 26.67s shows grey tiles; 29s shows substantial offset and partial imagery. No audio interpretation.
+- Removed fixed-screen-centre marker placement; every mode now projects the exact replay coordinate via MapKit. Direction uses a projected 20m tangent to account for pitch, with finite fallback. Avoid repeated identical transform/centre writes.
+- Added transient marker-free snapshot cover for style changes and replay scene preparation. Loading feedback delays 250ms; ready cover dissolves 200ms (no dissolve with Reduce Motion). Camera/progress wait for full visible-tile rendering; eight-second timeout pauses instead of advancing over unknown imagery. Snapshot remains only in view memory.
+- Independent source motion review found a pause/resume loading hole. Added persistent unresolved-render state for manual/background/timeout pauses and preparing-phase interruptions; explicit stop/full render clears it. Post-fix source verdict shipped within reviewed scope, without rendered smoothness guarantee.
+- 86 core tests passed, including complete/partial tiles, rapid reset, timeout, clock preservation, and interruption/resume requirements. DEBUG iPhone SDK typecheck and whitespace check passed. Native rendering trial follows.
+- Native trial caught two readiness edge cases before normal install: a fully opaque snapshot cover can occlude live rendering; made the cover slightly translucent to keep the map visible to the compositor. A camera request that resolves to an already-rendered pose may not generate a new callback; cache only prior complete poses with tight centre/zoom/pitch/heading tolerances, invalidate on style change. Added a pose regression test; suite now 87 tests passed. Rechecking the physical fixture. Snapshot resize preserves aspect ratio rather than stretching the previous map.
+- Physical readiness trial initially timed out: final framing used an already-loaded camera scale without a new completion callback. Diagnosed a zero-metre centre delta and ~7% zoom change. Reuse complete poses only within ~10% camera scale, 0.5° pitch/heading, and 1.5-point centre tolerance, and only with no map-data load in progress. New style invalidates prior pose; failed loads invalidate it too. Test covers compatible scale versus new location/pitch/detail.
+- Final physical fixture console reported MAP_ANNOTATION_REGRESSION_PASSED and MAP_REPLAY_RENDER_REGRESSION_PASSED, with four style switches, manual pause/resume and Free/Follow changes. New scenes produced full-render callbacks; repeated loaded framing used cached readiness. No timeout/crash in final trial. This verifies completion/state transitions, not frame pacing, visual alignment or absence of every mid-route texture refinement.
+- Loading snapshots keep aspect ratio during resize and suppress marker updates while capturing, so the handoff does not intentionally duplicate the icon. Restored/verified launch argument NO. Final normal session/build verification follows.
+- Final normal local app built, installed and Running on Senthil’s iPhone with no fixture-start/timeout/new assertion log. Executable newer than all Swift source. DEBUG and non-DEBUG iPhone SDK checks passed; 87 core tests passed. No TestFlight upload; real-history visual replay review remains an owner check.
+
+
+## Dec 12 — uninterrupted replay correction
+
+- Removed the previous Preparing map cover, render-readiness waits and timeout pauses following owner feedback that they disrupted immersion without eliminating grey tiles. Removed the retired loading-gate models/tests.
+- Replaced the screen-space UIView tracker with one MapKit ground-plane overlay, using the same projected polyline edge interpolation. Retained easing, layout stabilization, pause/resume, Free/Follow and cluster crash fixes. Renderer reads an immutable locked state, invalidates separate bounded old/new footprints, and is recreated/reseeded safely after overlay/style changes.
+- Fresh source motion review identified latitude-linear interpolation and zoom dirty-footprint issues; corrected both. Final source review approves within source scope. Native satellite alignment/ghosting is not visually verified by this review.
+- Core suite before the projected-edge metadata addition: 82 tests passed. Final checks and device installation recorded below. MapKit still streams 3D imagery; no promise that grey placeholders are eliminated.
+- Final validation: 82 core tests passed; Debug and Release iPhone SDK typechecks passed; git diff --check passed. Xcode reports Running LocationRecap on Senthil’s iPhone; installed binary is newer than all Swift sources, and synthetic fixture argument remains disabled. No Simulator run. No history migration or storage changes in this correction. Owner visual validation of satellite replay remains pending.
+
+## Dec 12 — compact expanded-map layout
+
+- Replaced title/toggle stack with one compact date/options/close row. Display options retain AppStorage bindings. Unified trip navigation and icon-only place picker in footer; place/cluster details open on selection and can collapse, with one bounded scroll region. Existing map and replay controls retained.
+- iPhone SDK Debug typecheck and git diff --check passed. Layout detector returned no findings. Xcode installed/launched on Senthil’s iPhone; no Simulator run. Layout visually unverified on hardware by agent; owner can inspect installed build. No capture or history changes.
