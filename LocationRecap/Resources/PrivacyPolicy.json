@@ -1,7 +1,7 @@
 {
   "title": "Privacy policy",
   "appName": "Location Recap",
-  "updated": "December 9, 2026",
+  "updated": "December 12, 2026",
   "contactEmail": null,
   "sections": [
     {
@@ -15,6 +15,10 @@
     {
       "heading": "Location permissions and background use",
       "body": "On a new installation, the app requests location permissions when you first open it and starts capture if you grant access. You choose whether to grant permission; existing installations retain their capture setting. Always location access lets iOS deliver visits and geography updates while the app is in the background or the phone is locked. Precise Location improves matching. The app uses visit monitoring, adaptive location capture with best accuracy during movement, reduced sampling at stops, and low-power area monitoring. You can disable capture in Capture or revoke location permission in iPhone Settings. Previously stored history remains available after capture is disabled."
+    },
+    {
+      "heading": "Visit notifications and Home",
+      "body": "The app asks permission to display local new-visit notifications. These alerts are generated on your iPhone when iOS delivers a new visit that needs a name or assignment; visits matched to saved places stay quiet and no notification server is used. Alerts use a generic message without a place name and open the recorded visit. You can turn alerts off in Capture or iPhone Settings. Home is a role on a saved place. If Home is unset, repeated completed overnight stays may produce an on-device suggestion that you must confirm; the app never assigns a suggested Home automatically."
     },
     {
       "heading": "Apple Maps and location lookups",

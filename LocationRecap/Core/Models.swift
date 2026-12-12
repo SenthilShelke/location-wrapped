@@ -58,9 +58,10 @@ struct SavedPlace: Codable, Identifiable {
     var radius: Double
     var applePlaceID: String?
     var tags: [String]?
+    var isHome: Bool?
 }
 enum VisitAssignment: Hashable {
-    case automatic, unassigned, miscellaneous, place(UUID)
+    case automatic, unassigned, miscellaneous, home, place(UUID)
     static func selection(for visit: Visit) -> Self {
         if visit.isMiscellaneous == true { return .miscellaneous }
         if visit.manualUnassigned { return .unassigned }
@@ -640,6 +641,8 @@ struct Archive: Codable {
     var supersededPlaces: [SavedPlace]?
     var repairVersion: Int?
     var geographyAreaVersion: Int?
+    var homeRoleVersion: Int?
+    var notifiedVisitIDs: [UUID]?
 }
 
 enum InsightCard: String, CaseIterable, Identifiable {
@@ -733,9 +736,10 @@ enum PlaceNaming {
     static func saveCustom(name: String, visitID: UUID, radius: Double, visits: inout [Visit], places: inout [SavedPlace]) -> CustomPlaceResult {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key(trimmed).isEmpty, let i = visits.firstIndex(where: { $0.id == visitID }) else { return .invalid }
+        if key(trimmed) == "home", let home = HomePlace.current(in: places) { return .duplicate(home.id) }
         if let existing = places.first(where: { key($0.name) == key(trimmed) }) { return .duplicate(existing.id) }
         let v = visits[i]
-        let place = SavedPlace(name: trimmed, latitude: v.latitude, longitude: v.longitude, radius: radius)
+        let place = SavedPlace(name: trimmed, latitude: v.latitude, longitude: v.longitude, radius: radius, isHome: key(trimmed) == "home" ? true : nil)
         places.append(place)
         visits[i].manualPlaceID = place.id
         visits[i].manualUnassigned = false
@@ -814,5 +818,69 @@ enum LocalRouteFiles {
             }
         }
         return result
+    }
+}
+
+/// Home is a role on a real saved circle; the unset UI option has no fabricated coordinates.
+enum HomePlace {
+    static func current(in places: [SavedPlace]) -> SavedPlace? { places.first { $0.isHome == true } }
+    static func migrate(_ archive: inout Archive) {
+        guard archive.homeRoleVersion == nil else { return }
+        if current(in: archive.places) == nil,
+           let i = archive.places.firstIndex(where: { PlaceNaming.key($0.name) == "home" }) {
+            archive.places[i].isHome = true
+        }
+        archive.homeRoleVersion = 1
+    }
+    @discardableResult static func assign(visitID: UUID, in archive: inout Archive) -> Bool {
+        guard let i = archive.visits.firstIndex(where: { $0.id == visitID }) else { return false }
+        let visit = archive.visits[i]
+        let homeID: UUID
+        if let home = current(in: archive.places) { homeID = home.id }
+        else if case .assigned(let id) = Matching.place(visit, in: archive.places), let p = archive.places.firstIndex(where: { $0.id == id }) {
+            archive.places[p].isHome = true
+            homeID = id
+        } else {
+            let place = SavedPlace(name: "Home", latitude: visit.latitude, longitude: visit.longitude, radius: max(150, min(1000, visit.accuracy * 2)), isHome: true)
+            archive.places.append(place); homeID = place.id
+        }
+        VisitAssignment.apply(.place(homeID), to: &archive.visits[i])
+        return true
+    }
+    /// Require three separate nights with at least two hours between midnight and 6am.
+    /// Only completed stays in the last 30 days contribute; ties stay unproposed.
+    static func suggestion(visits: [Visit], places: [SavedPlace], now: Date, calendar: Calendar = .current) -> Visit? {
+        guard current(in: places) == nil else { return nil }
+        let cutoff = now.addingTimeInterval(-30 * 86400)
+        let eligible = visits.filter { v in
+            guard let a = v.arrival, let d = v.departure else { return false }
+            return a >= cutoff && d <= now && d > a && v.accuracy >= 0 && v.accuracy <= 100 && v.isMiscellaneous != true && !v.manualUnassigned
+        }
+        var candidates: [(Visit, Int, Double)] = []
+        for seed in eligible {
+            var nights = Set<Date>(), seconds = 0.0
+            for v in eligible where Matching.distance(seed.latitude, seed.longitude, v.latitude, v.longitude) <= 150 {
+                guard let a = v.arrival, let d = v.departure else { continue }
+                var day = calendar.startOfDay(for: a)
+                while day < d {
+                    guard let end = calendar.date(byAdding: .hour, value: 6, to: day), let next = calendar.date(byAdding: .day, value: 1, to: day) else { break }
+                    let overlap = max(0, min(d, end).timeIntervalSince(max(a, day)))
+                    if overlap >= 7200 { nights.insert(day); seconds += overlap }
+                    day = next
+                }
+            }
+            if nights.count >= 3 { candidates.append((seed, nights.count, seconds)) }
+        }
+        candidates.sort { $0.1 == $1.1 ? $0.2 > $1.2 : $0.1 > $1.1 }
+        guard let best = candidates.first else { return nil }
+        if let rival = candidates.first(where: { Matching.distance(best.0.latitude, best.0.longitude, $0.0.latitude, $0.0.longitude) > 300 }), rival.1 >= best.1 { return nil }
+        return best.0
+    }
+}
+/// Called around reconciliation, never on launch or historical repairs.
+enum VisitAlerts {
+    static func newVisitIDs(before: [Visit], after: [Visit], notified: [UUID], places: [SavedPlace] = []) -> [UUID] {
+        let known = Set(before.map(\.id)).union(notified)
+        return after.filter { $0.arrival != nil && !known.contains($0.id) && PendingVisits.needsName($0, places: places) }.map(\.id)
     }
 }

@@ -1,6 +1,7 @@
 import SwiftUI
 import CoreLocation
 import MapKit
+import UserNotifications
 
 struct AppleGeocoder: VisitGeocoder {
     func resolve(latitude: Double, longitude: Double) async throws -> Geography {
@@ -15,8 +16,15 @@ struct AppleGeocoder: VisitGeocoder {
         return Geography(city: p.locality, region: p.administrativeArea, country: p.country, countryCode: p.isoCountryCode)
     }
 }
-@MainActor final class Store: NSObject, ObservableObject, @preconcurrency CLLocationManagerDelegate {
+@MainActor final class Store: NSObject, ObservableObject, @preconcurrency CLLocationManagerDelegate, UNUserNotificationCenterDelegate {
     @Published var data = Archive()
+    @Published var notificationVisitID: UUID?
+    @Published var notificationStatus = "Not requested"
+    @Published var visitNotificationsEnabled = UserDefaults.standard.object(forKey: "visits.notifications.enabled") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(visitNotificationsEnabled, forKey: "visits.notifications.enabled") }
+    }
+    private var notificationSetupRunning = false
+
     @Published var authorization: CLAuthorizationStatus = .notDetermined
     @Published var precise = false
     @Published var resolving = false
@@ -139,6 +147,11 @@ struct AppleGeocoder: VisitGeocoder {
             var seen = Set<UUID>()
             data.routeSamples = ((data.routeSamples ?? []) + loaded).filter { seen.insert($0.id).inserted }.sorted { $0.timestamp < $1.timestamp }
         } catch { persistenceError = "Could not read route history: \(error.localizedDescription). Capture is paused to protect the files." }
+        HomePlace.migrate(&data)
+        // Keep a fresh install recognizable if the first permission flow is interrupted.
+        if !isNewInstallation { persist() }
+        UNUserNotificationCenter.current().delegate = self
+        Task { await refreshNotificationStatus() }
         manager.delegate = self
         geographyManager.delegate = self
         for region in geographyManager.monitoredRegions where region.identifier.hasPrefix("geography.") {
@@ -175,6 +188,67 @@ struct AppleGeocoder: VisitGeocoder {
         persist()
     }
     func prepareFirstLaunch() {
+        guard !notificationSetupRunning, UIApplication.shared.applicationState == .active else { return }
+        notificationSetupRunning = true
+        Task {
+            let center = UNUserNotificationCenter.current()
+            if !UserDefaults.standard.bool(forKey: "visits.notifications.permissionSetup.v1") {
+                let settings = await center.notificationSettings()
+                if settings.authorizationStatus == .notDetermined {
+                    do { _ = try await center.requestAuthorization(options: [.alert, .sound]) }
+                    catch { log("Notification permission request failed: \(error.localizedDescription)") }
+                }
+                let final = await center.notificationSettings()
+                if final.authorizationStatus != .notDetermined {
+                    UserDefaults.standard.set(true, forKey: "visits.notifications.permissionSetup.v1")
+                }
+            }
+            await refreshNotificationStatus()
+            notificationSetupRunning = false
+            finishFirstLaunch()
+        }
+    }
+    func refreshNotificationStatus() async {
+        let status = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        switch status {
+        case .authorized, .provisional, .ephemeral: notificationStatus = "Allowed"
+        case .denied: notificationStatus = "Off in Settings"
+        default: notificationStatus = "Not requested"
+        }
+    }
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .list, .sound])
+    }
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
+        let id = (response.notification.request.content.userInfo["visitID"] as? String).flatMap(UUID.init(uuidString:))
+        Task { @MainActor [weak self] in
+            if let id { self?.notificationVisitID = id }
+            completionHandler()
+        }
+    }
+    private func notifyVisit(_ id: UUID) {
+        guard visitNotificationsEnabled else { return }
+        Task {
+            let center = UNUserNotificationCenter.current()
+            let settings = await center.notificationSettings()
+            guard visitNotificationsEnabled,
+                  let visit = data.visits.first(where: { $0.id == id }),
+                  PendingVisits.needsName(visit, places: data.places),
+                  [.authorized, .provisional, .ephemeral].contains(settings.authorizationStatus) else { return }
+            let content = UNMutableNotificationContent()
+            content.title = "Visit needs an assignment"
+            content.body = "A new stop needs your attention. Tap to name or assign it."
+            content.sound = .default
+            content.userInfo = ["visitID": id.uuidString]
+            do { try await center.add(UNNotificationRequest(identifier: "visit-" + id.uuidString, content: content, trigger: nil)) }
+            catch { log("Visit notification could not be scheduled: \(error.localizedDescription)") }
+        }
+    }
+    func assignHome(visitID: UUID) {
+        var updated = data
+        if HomePlace.assign(visitID: visitID, in: &updated) { data = updated; persist() }
+    }
+    private func finishFirstLaunch() {
         let defaults = UserDefaults.standard
         let key = "capture.initialPermissionSetup.v1"
         if defaults.bool(forKey: key) {
@@ -201,7 +275,7 @@ struct AppleGeocoder: VisitGeocoder {
         refresh()
     }
     func advancePermissionSetup() {
-        guard data.enabled, persistenceError == nil, !permissionPromptInFlight, UIApplication.shared.applicationState == .active else { return }
+        guard data.enabled, persistenceError == nil, !notificationSetupRunning, !permissionPromptInFlight, UIApplication.shared.applicationState == .active else { return }
         switch manager.authorizationStatus {
         case .notDetermined:
             guard pendingInitialPermission else { return }
@@ -449,8 +523,12 @@ struct AppleGeocoder: VisitGeocoder {
         guard manager === self.manager, data.enabled, persistenceError == nil else { return }
         let event = Observation(received: Date(), latitude: visit.coordinate.latitude, longitude: visit.coordinate.longitude, accuracy: visit.horizontalAccuracy, arrival: visit.arrivalDate == .distantPast ? nil : visit.arrivalDate, departure: visit.departureDate == .distantFuture ? nil : visit.departureDate, source: "Core Location visit")
         data.observations.append(event)
+        let previous = data.visits
         Reconciliation.ingest(event, into: &data.visits)
+        let newIDs = VisitAlerts.newVisitIDs(before: previous, after: data.visits, notified: data.notifiedVisitIDs ?? [], places: data.places)
+        data.notifiedVisitIDs = (data.notifiedVisitIDs ?? []) + newIDs
         persist()
+        if persistenceError == nil { for id in newIDs { notifyVisit(id) } }
         log("Received visit; accuracy \(Int(visit.horizontalAccuracy)) m")
         Task { await resolveUnknown() }
     }

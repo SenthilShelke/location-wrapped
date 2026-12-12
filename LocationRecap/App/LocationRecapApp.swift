@@ -20,7 +20,7 @@ import MapKit
                 .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in store.refresh() }
         }
             .onChange(of: phase) { _, value in
-                if value == .active { store.refresh(); store.advancePermissionSetup(); Task { await store.resolveUnknown() } }
+                if value == .active { store.refresh(); if UserDefaults.standard.bool(forKey: "visits.notifications.permissionSetup.v1") { store.advancePermissionSetup() } else { store.prepareFirstLaunch() }; Task { await store.refreshNotificationStatus(); await store.resolveUnknown() } }
                 if value == .background { store.persist() }
             }
     }
@@ -38,14 +38,23 @@ struct ContentView: View {
     @State private var selectedDate = Date()
     @State private var replay = 0
     @State private var includeTravel = false
+    @State private var selectedTab = 0
     var body: some View {
-        TabView {
-            Dashboard(grain: $grain, selectedDate: $selectedDate, replay: $replay, includeTravel: $includeTravel).tabItem { Label("Recap", systemImage: "chart.bar.fill") }
-            VisitList().tabItem { Label("Visits", systemImage: "mappin.and.ellipse") }
+        TabView(selection: $selectedTab) {
+            Dashboard(grain: $grain, selectedDate: $selectedDate, replay: $replay, includeTravel: $includeTravel).tabItem { Label("Recap", systemImage: "chart.bar.fill") }.tag(0)
+            VisitList().tabItem { Label("Visits", systemImage: "mappin.and.ellipse") }.tag(1)
                 .badge(PendingVisits.count(store.data.visits, places: store.data.places))
-            SettingsView().tabItem { Label("Capture", systemImage: "location.fill") }
+            SettingsView().tabItem { Label("Capture", systemImage: "location.fill") }.tag(2)
         }.tint(.teal)
             .task { store.prepareFirstLaunch() }
+            .onChange(of: store.notificationVisitID) { _, id in if id != nil { selectedTab = 1 } }
+            .sheet(isPresented: Binding(get: { store.notificationVisitID != nil }, set: { if !$0 { store.notificationVisitID = nil } })) {
+                NavigationStack {
+                    if let id = store.notificationVisitID, store.data.visits.contains(where: { $0.id == id }) {
+                        VisitDetail(id: id).toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { store.notificationVisitID = nil } } }
+                    } else { ContentUnavailableView("Visit unavailable", systemImage: "mappin.slash") }
+                }.tint(.teal)
+            }
     }
 }
 struct Dashboard: View {
@@ -54,6 +63,7 @@ struct Dashboard: View {
     @Binding var selectedDate: Date
     @Binding var replay: Int
     @Binding var includeTravel: Bool
+    @State private var settingHome = false
     @State private var editingLayout = false
     @State private var choosingPeriod = false
     @State private var showingInfo = false
@@ -86,6 +96,20 @@ struct Dashboard: View {
                             RecapPeriodControl(grain: $grain, selectedDate: $selectedDate, replay: replay, now: context.date) { choosingPeriod = true }
                             Toggle("Include travel time", isOn: $includeTravel)
                                 .font(.subheadline).padding(.horizontal, 2)
+                        }
+                        if replay == 0 && HomePlace.current(in: store.data.places) == nil {
+                            Button { settingHome = true } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: "house").font(.title3)
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text("You haven’t set Home yet").font(.subheadline.weight(.semibold))
+                                        Text(HomePlace.suggestion(visits: store.data.visits, places: store.data.places, now: context.date) == nil ? "Choose a recorded visit to set it." : "A possible Home is ready to review.").font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    Spacer(minLength: 0)
+                                    Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                                }.foregroundStyle(.primary).padding(16)
+                                    .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
+                            }.buttonStyle(.plain)
                         }
                         ForEach(cards) { card in
                             insight(card, totals: t, geography: geography, visits: visits, places: places, window: window)
@@ -134,6 +158,7 @@ struct Dashboard: View {
                         .accessibilityLabel("Recap options")
                 }
             }
+            .sheet(isPresented: $settingHome) { HomeSetupView() }
             .sheet(isPresented: $editingLayout) { LayoutEditor(cards: layoutBinding) }
             .sheet(isPresented: $showingInfo) { RecapCalculationInfo() }
             .fullScreenCover(isPresented: $showingMap) {
@@ -583,7 +608,12 @@ struct VisitTimelineRow: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(placeName).font(.headline).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 6) {
+                        if case .assigned(let id) = Matching.place(visit, in: places), places.first(where: { $0.id == id })?.isHome == true {
+                            Image(systemName: "house.fill").accessibilityLabel("Home")
+                        }
+                        Text(placeName).fixedSize(horizontal: false, vertical: true)
+                    }.font(.headline).foregroundStyle(.primary)
                     if let geo = visit.geography, geo.city != placeName {
                         Text([geo.city, geo.region].compactMap { $0 }.joined(separator: ", "))
                             .font(.caption).foregroundStyle(.secondary)
@@ -668,14 +698,16 @@ struct VisitDetail: View {
                     Text("Accuracy: ±\(Int(v.accuracy)) m · \(v.latitude), \(v.longitude)").font(.caption)
                 }
                 Section("Assignment") {
-                    Picker("Assign this visit", selection: Binding(get: { VisitAssignment.selection(for: v) }, set: { value in
+                    Picker("Assign this visit", selection: Binding(get: { assignedPlace?.isHome == true ? VisitAssignment.home : VisitAssignment.selection(for: v) }, set: { value in
+                        if value == .home { store.assignHome(visitID: id); return }
                         VisitAssignment.apply(value, to: &store.data.visits[index])
                         store.persist()
                     })) {
                         Text("Automatic").tag(VisitAssignment.automatic)
                         Text("Miscellaneous").tag(VisitAssignment.miscellaneous)
                         Text("No saved place").tag(VisitAssignment.unassigned)
-                        ForEach(store.data.places) { Text($0.name).tag(VisitAssignment.place($0.id)) }
+                        Label("Home", systemImage: "house.fill").tag(VisitAssignment.home)
+                        ForEach(store.data.places.filter { $0.isHome != true }) { Text($0.name).tag(VisitAssignment.place($0.id)) }
                     }
                     Text("Current assignment: \(matchLabel(v))").font(.caption).foregroundStyle(.secondary)
                 }
@@ -700,7 +732,13 @@ struct VisitDetail: View {
                 }
                 if let place = assignedPlace {
                     Section("Saved place") {
-                        Text(place.name).font(.headline)
+                        HStack {
+                            if place.isHome == true { Image(systemName: "house.fill") }
+                            Text(place.name)
+                        }.font(.headline)
+                        if HomePlace.current(in: store.data.places) == nil {
+                            Button("Set as Home", systemImage: "house") { store.assignHome(visitID: id) }
+                        }
                         NavigationLink {
                             PlaceTagEditor(placeID: place.id)
                         } label: {
@@ -806,6 +844,16 @@ struct SettingsView: View {
                     Link("Open app Settings", destination: URL(string: UIApplication.openSettingsURLString)!)
                     Text("Force-quitting, shutdown, revoked permission and delayed delivery can leave gaps. Reopen to resume. Estimated time is labeled.").font(.caption)
                 }
+                Section("Visit notifications") {
+                    Toggle("Pending visit alerts", isOn: $store.visitNotificationsEnabled)
+                    LabeledContent("Permission", value: store.notificationStatus)
+                    if store.notificationStatus == "Not requested" {
+                        Button("Allow visit notifications") { store.prepareFirstLaunch() }
+                    }
+                    if store.notificationStatus == "Off in Settings" {
+                        Link("Allow notifications in Settings", destination: URL(string: UIApplication.openSettingsURLString)!)
+                    }
+                }
                 Section("About") {
                     NavigationLink("Privacy policy") { PrivacyPolicyView() }
                     LabeledContent("Version", value: "\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "") (\(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""))")
@@ -828,8 +876,11 @@ struct SettingsView: View {
                     Button(store.resolving ? "Resolving…" : "Retry unknown geography") { Task { await store.resolveUnknown() } }.disabled(store.resolving)
                 }
                 Section("Saved places") {
+                    if HomePlace.current(in: store.data.places) == nil {
+                        NavigationLink { HomeSetupView() } label: { Label("Home · not set", systemImage: "house") }
+                    }
                     ForEach(store.data.places) { p in
-                        VStack(alignment: .leading) { Text(p.name); Text("\(Int(p.radius)) m radius").font(.caption)
+                        VStack(alignment: .leading) { HStack { if p.isHome == true { Image(systemName: "house.fill") }; Text(p.name) }; Text("\(Int(p.radius)) m radius").font(.caption)
                             NavigationLink {
                                 PlaceTagEditor(placeID: p.id)
                             } label: {
@@ -936,5 +987,58 @@ struct TagBreakdownDetail: View {
         }
         .navigationTitle(tag)
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+struct HomeSetupView: View {
+    @EnvironmentObject var store: Store
+    @Environment(\.dismiss) private var dismiss
+    @State private var confirming: Visit?
+    private var suggestion: Visit? { HomePlace.suggestion(visits: store.data.visits, places: store.data.places, now: Date()) }
+    var body: some View {
+        NavigationStack {
+            List {
+                if let candidate = suggestion {
+                    Section("Suggested Home") {
+                        Button { confirming = candidate } label: {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Label(candidate.geography?.city ?? "Repeated overnight stop", systemImage: "house")
+                                Text("Repeated overnight stays across at least three nights. Confirm if this is Home.").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+                Section("Choose a visit at Home") {
+                    if store.data.visits.isEmpty {
+                        Text("Home is ready to set. Once a visit is recorded there, choose it here or select Home in its assignment.").foregroundStyle(.secondary)
+                    }
+                    ForEach(store.data.visits.sorted { ($0.arrival ?? .distantPast) > ($1.arrival ?? .distantPast) }) { visit in
+                        Button { confirming = visit } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                if case .assigned(let id) = Matching.place(visit, in: store.data.places), let place = store.data.places.first(where: { $0.id == id }) {
+                                    Text(place.name).font(.headline)
+                                } else { Text(visit.geography?.city ?? "Unnamed stop").font(.headline) }
+                                Text(visit.arrival?.formatted(date: .abbreviated, time: .shortened) ?? "Arrival not reported").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }.foregroundStyle(.primary)
+                    }
+                }
+            }.navigationTitle("Set Home").navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+                .sheet(isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } })) {
+                    if let visit = confirming {
+                        NavigationStack {
+                            VStack(spacing: 20) {
+                                Map(initialPosition: .region(MKCoordinateRegion(center: .init(latitude: visit.latitude, longitude: visit.longitude), latitudinalMeters: 1500, longitudinalMeters: 1500))) {
+                                    Marker("Home", systemImage: "house.fill", coordinate: .init(latitude: visit.latitude, longitude: visit.longitude))
+                                }.frame(height: 280).clipShape(RoundedRectangle(cornerRadius: 20))
+                                Text("Use this location as Home?").font(.headline)
+                                Button("Set Home", systemImage: "house.fill") { store.assignHome(visitID: visit.id); confirming = nil; dismiss() }.buttonStyle(.borderedProminent)
+                            }.padding().navigationTitle("Confirm Home").navigationBarTitleDisplayMode(.inline)
+                                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { confirming = nil } } }
+                        }
+                    }
+                }
+        }.tint(.teal)
     }
 }

@@ -1,6 +1,95 @@
 import XCTest
 @testable import RecapCore
 final class RecapCoreTests: XCTestCase {
+    func testHomeMigrationPreservesPlaceAndVisitIdentity() throws {
+        var a = Archive()
+        let home = SavedPlace(name: " HOME ", latitude: 43, longitude: -80, radius: 250, tags: ["Family"])
+        let v = Visit(latitude: 43, longitude: -80, accuracy: 10, arrival: start, manualPlaceID: home.id)
+        a.places = [home]; a.visits = [v]
+        HomePlace.migrate(&a)
+        XCTAssertEqual(HomePlace.current(in: a.places)?.id, home.id)
+        XCTAssertEqual(a.places[0].radius, 250)
+        XCTAssertEqual(a.places[0].tags, ["Family"])
+        XCTAssertEqual(a.visits[0].manualPlaceID, home.id)
+        let decoded = try JSONDecoder().decode(Archive.self, from: JSONEncoder().encode(a))
+        XCTAssertTrue(decoded.places[0].isHome == true)
+    }
+    func testUnsetHomeDoesNotCreateFakePlaceAndAssignCreatesOnce() {
+        var a = Archive(); HomePlace.migrate(&a)
+        XCTAssertTrue(a.places.isEmpty)
+        let v = Visit(latitude: 43, longitude: -80, accuracy: 10, arrival: start)
+        a.visits = [v]
+        XCTAssertTrue(HomePlace.assign(visitID: v.id, in: &a))
+        let id = a.places[0].id
+        XCTAssertTrue(HomePlace.assign(visitID: v.id, in: &a))
+        XCTAssertEqual(a.places.count, 1)
+        XCTAssertEqual(a.visits[0].manualPlaceID, id)
+        XCTAssertTrue(a.places[0].isHome == true)
+    }
+    func testHomeUsesExistingPlaceWithoutLosingCircleOrTags() {
+        var a = Archive()
+        let p = SavedPlace(name: "My apartment", latitude: 43, longitude: -80, radius: 300, tags: ["Personal"])
+        a.places = [p]
+        let v = Visit(latitude: 43, longitude: -80, accuracy: 10, arrival: start, manualPlaceID: p.id)
+        a.visits = [v]
+        XCTAssertTrue(HomePlace.assign(visitID: v.id, in: &a))
+        XCTAssertEqual(a.places.count, 1)
+        XCTAssertEqual(a.places[0].id, p.id)
+        XCTAssertEqual(a.places[0].name, p.name)
+        XCTAssertEqual(a.places[0].tags, p.tags)
+    }
+    func testHomeSuggestionNeedsThreeNightsAndRejectsDaytimeOnly() {
+        var cal = Calendar(identifier: .gregorian); cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let nights = (0..<3).map { day in Visit(latitude: 43, longitude: -80, accuracy: 10, arrival: start.addingTimeInterval(Double(day) * 86400), departure: start.addingTimeInterval(Double(day) * 86400 + 7 * 3600)) }
+        let now = start.addingTimeInterval(4 * 86400)
+        XCTAssertNil(HomePlace.suggestion(visits: Array(nights.prefix(2)), places: [], now: now, calendar: cal))
+        XCTAssertNotNil(HomePlace.suggestion(visits: nights, places: [], now: now, calendar: cal))
+        let work = nights.map { v -> Visit in var v = v; v.arrival = v.arrival?.addingTimeInterval(9 * 3600); v.departure = v.departure?.addingTimeInterval(9 * 3600); return v }
+        XCTAssertNil(HomePlace.suggestion(visits: work, places: [], now: now, calendar: cal))
+        XCTAssertNil(HomePlace.suggestion(visits: nights, places: [SavedPlace(name: "Home", latitude: 43, longitude: -80, radius: 150, isHome: true)], now: now, calendar: cal))
+    }
+    func testHomeSuggestionRejectsCompetingLocationsAndRepeatedCallbacks() {
+        var cal = Calendar(identifier: .gregorian); cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let nights = (0..<3).map { day in Visit(latitude: 43, longitude: -80, accuracy: 10, arrival: start.addingTimeInterval(Double(day) * 86400), departure: start.addingTimeInterval(Double(day) * 86400 + 7 * 3600)) }
+        let rival = nights.map { v -> Visit in var v = v; v.latitude = 44; return v }
+        let now = start.addingTimeInterval(4 * 86400)
+        XCTAssertNil(HomePlace.suggestion(visits: nights + rival, places: [], now: now, calendar: cal))
+        XCTAssertNil(HomePlace.suggestion(visits: Array(repeating: nights[0], count: 4), places: [], now: now, calendar: cal))
+    }
+    func testVisitNotificationsDoNotRepeatForDepartureOrHistory() {
+        let v = Visit(latitude: 43, longitude: -80, accuracy: 10, arrival: start)
+        XCTAssertEqual(VisitAlerts.newVisitIDs(before: [], after: [v], notified: []), [v.id])
+        var completed = v; completed.departure = start.addingTimeInterval(3600)
+        XCTAssertTrue(VisitAlerts.newVisitIDs(before: [v], after: [completed], notified: []).isEmpty)
+        XCTAssertTrue(VisitAlerts.newVisitIDs(before: [], after: [v], notified: [v.id]).isEmpty)
+        let unknown = Visit(latitude: 43, longitude: -80, accuracy: 10)
+        XCTAssertTrue(VisitAlerts.newVisitIDs(before: [], after: [unknown], notified: []).isEmpty)
+    }
+    func testNotificationsOnlyForPendingVisitsNotSavedPlacesOrResolvedChoices() {
+        let home = SavedPlace(name: "Home", latitude: 43, longitude: -80, radius: 150, isHome: true)
+        let store = SavedPlace(name: "Store", latitude: 44, longitude: -80, radius: 150)
+        let returningHome = Visit(latitude: 43, longitude: -80, accuracy: 10, arrival: start)
+        let returningStore = Visit(latitude: 44, longitude: -80, accuracy: 10, arrival: start)
+        let pending = Visit(latitude: 45, longitude: -80, accuracy: 10, arrival: start)
+        var miscellaneous = pending; miscellaneous.id = UUID(); miscellaneous.isMiscellaneous = true
+        var dismissed = pending; dismissed.id = UUID(); dismissed.manualUnassigned = true
+        let result = VisitAlerts.newVisitIDs(before: [], after: [returningHome, returningStore, pending, miscellaneous, dismissed], notified: [], places: [home, store])
+        XCTAssertEqual(result, [pending.id])
+        var explicitlyAssigned = pending; explicitlyAssigned.manualPlaceID = store.id
+        XCTAssertTrue(VisitAlerts.newVisitIDs(before: [], after: [explicitlyAssigned], notified: [], places: [home, store]).isEmpty)
+        let overlapping = SavedPlace(name: "Neighbor", latitude: 43, longitude: -80, radius: 150)
+        XCTAssertEqual(VisitAlerts.newVisitIDs(before: [], after: [returningHome], notified: [], places: [home, overlapping]), [returningHome.id])
+    }
+    func testCustomHomeGetsRoleAndReusesExistingHomeRole() {
+        var visits = [Visit(latitude: 43, longitude: -80, accuracy: 10, arrival: start)]
+        var places: [SavedPlace] = []
+        _ = PlaceNaming.saveCustom(name: "Home", visitID: visits[0].id, radius: 150, visits: &visits, places: &places)
+        XCTAssertTrue(places[0].isHome == true)
+        places[0].name = "Apartment"
+        let result = PlaceNaming.saveCustom(name: "home", visitID: visits[0].id, radius: 150, visits: &visits, places: &places)
+        if case .duplicate(let id) = result { XCTAssertEqual(id, places[0].id) } else { XCTFail("Home role should be reused") }
+        XCTAssertEqual(places.count, 1)
+    }
     let start = ISO8601DateFormatter().date(from: "2026-11-01T00:00:00Z")!
     func testRouteCaptureBacksOffAndResumesOnMovement() {
         var policy = RouteCapturePolicy()
