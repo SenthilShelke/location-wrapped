@@ -356,3 +356,35 @@ Build output had an informational App Intents metadata warning because this app 
 
 - Replaced title/toggle stack with one compact date/options/close row. Display options retain AppStorage bindings. Unified trip navigation and icon-only place picker in footer; place/cluster details open on selection and can collapse, with one bounded scroll region. Existing map and replay controls retained.
 - iPhone SDK Debug typecheck and git diff --check passed. Layout detector returned no findings. Xcode installed/launched on Senthil’s iPhone; no Simulator run. Layout visually unverified on hardware by agent; owner can inspect installed build. No capture or history changes.
+
+## Dec 12 — friendly recap composition and Capture cleanup
+
+- Removed Raw observations presentation only. No Store, capture, history or aggregation changes. Capture now leads with readiness/setup actions, exposes saved-place radius/tags on demand, and retains geography counters and logs under Advanced capture details.
+- Owner rejected the first color-focused pass. Follow-up changes composition: proportional visits/travel strip, adaptive place duration/percentage tiles, featured geography typography, and connected visit timeline. Arrival/departure labels, exact totals/percentages, estimate labels, period/layout controls, show-all and map interactions remain.
+- Debug and Release iPhone SDK typechecks passed. Layout detector returned no findings, and whitespace checks passed. Custom color labels have separate light/dark foreground ramps; representative contrast calculations informed darker light-mode foregrounds.
+- Xcode installed/launched on Senthil’s iPhone; visual review by agent on hardware remains unavailable, no Simulator run. This is a local Debug update, not a TestFlight upload.
+
+## Dec 14 — optional background indicator
+
+- Set showsBackgroundLocationIndicator to false using Apple's supported CLLocationManager property. Background updates, permission requirements, sampling policy and stored history are unchanged. Always authorization permits opting out of the persistent blue background indicator; iOS retains its required privacy indicators.
+- iPhone SDK Debug typecheck and whitespace check passed. Xcode reports Running LocationRecap on Senthil’s iPhone after installation. Background indicator disappearance is not visually verified by agent. TestFlight users need a new distributed build.
+
+## Dec 14 — path default and connected-device installation
+
+- All three map.showTravelPath AppStorage declarations default true; map.showPlacePercentages declarations remain false. No preference-key migration or overwrite. Existing explicit choices win over defaults.
+- Confirmed showsBackgroundLocationIndicator false while allowsBackgroundLocationUpdates stays true. iOS retains required indicators.
+- Debug iPhone SDK typecheck and whitespace checks passed. Cleared a pre-existing Xcode disconnected-session alert, ran a fresh build on Senthil’s iPhone, and observed Running plus a live process PID 42571. Background-indicator visibility remains an owner hardware check; another installed app copy can still request it. No TestFlight upload.
+
+## Dec 15 — restore deployed UI, retain functional follow-ups
+
+- Restored LocationRecapApp.swift to committed build-2 presentation, with only path-default true and the separately requested Raw observations UI removal retained. Removed the color/tile/timeline composition and Cards/Bars picker. Restored minimap heading while preserving both path defaults. Store indicator setting remains false; percentage defaults stay false.
+- No Core models, aggregation, tracking policy, history, or saved preference values changed. Discarded UI source backed up under /tmp/location-recap-before-ui-revert-vfw7qi3q.
+- Debug iPhone SDK typecheck and whitespace check passed. Source comparison confirms only the intended functional/Raw observations differences from build-2 app UI. Fresh Xcode run reports Running LocationRecap on Senthil’s iPhone. No TestFlight upload.
+
+## Dec 15 — continuous visit-supported geography fallback
+
+- Diagnosed Dec 10 using a read-only Xcode export outside the repository. Exact core replay reproduced Toronto 6h29m, Waterloo 6h27m, and only 16h35m geography coverage despite 24h visits+travel. Home arrival 18:31 continued overnight, but stationary evidence ended 18:33; the fixed Dec 5 migration cutoff prevented later visit-supported recovery. Toronto had a similar stationary gap. Xcode reported a container transfer warning; history.json successfully parsed and was used for analysis.
+- Completed canonical visits now fill geography gaps after cutover on every day, independently of the historical repair cutoff. Direct resolved samples and monitored stationary intervals retain priority. Fallback never connects travel endpoints; current open-visit estimates use the UI clock and shared departure-evidence cutoff. All such filled time contributes to the existing estimated-time label. No migration, raw-history rewrite, sampling/battery change, route change or saved-place assignment change.
+- Added regressions for overnight historical recovery without mutation, precedence/no double count, ongoing departure evidence/midnight clipping, and unsupported travel gaps. Updated migration-era expectations to allow ongoing completed-visit recovery. All 86 core tests passed. Debug/Release iPhone SDK typechecks and whitespace check passed.
+- Replayed actual Dec 10 history with the fixed algorithm: Waterloo 11h54m, Toronto 8h27m; geography coverage 23.99969h (~1.11s uncovered). This confirms consistency with recorded evidence, not independent ground-truth GPS accuracy. Personal history remains outside the repository.
+- Fresh Xcode installation launched on Senthil’s iPhone (PID 51066). No Simulator run or TestFlight upload. Existing blue-indicator/defaults/UI rollback changes retained.

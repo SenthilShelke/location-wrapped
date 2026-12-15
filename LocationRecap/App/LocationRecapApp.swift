@@ -891,15 +891,6 @@ struct SettingsView: View {
                         }
                     }
                 }
-                Section("Raw observations · \(store.data.observations.count)") {
-                    ForEach(store.data.observations.reversed()) { o in
-                        VStack(alignment: .leading) {
-                            Text("Received \(o.received.formatted())")
-                            Text("\(o.source) · \(o.latitude), \(o.longitude) ±\(Int(o.accuracy)) m")
-                            Text("Arrival: \(o.arrival?.formatted() ?? "unknown")\nDeparture: \(o.departure?.formatted() ?? "open")")
-                        }.font(.caption)
-                    }
-                }
                 Section("Diagnostics") { ForEach(Array(store.data.diagnostics.reversed().enumerated()), id: \.offset) { _, text in Text(text).font(.caption) } }
             }.navigationTitle("Capture & diagnostics")
         }
