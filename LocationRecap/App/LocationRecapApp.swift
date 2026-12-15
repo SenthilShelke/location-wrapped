@@ -68,7 +68,7 @@ struct Dashboard: View {
     @State private var choosingPeriod = false
     @State private var showingInfo = false
     @State private var showingMap = false
-    @AppStorage("map.showTravelPath") private var showTravelPath = false
+    @AppStorage("map.showTravelPath") private var showTravelPath = true
     @State private var showAllPlaces = false
     @State private var showAllGeography = false
     @State private var geographyLevel = 0

@@ -11,7 +11,7 @@ struct MapDashboard: View {
     @State private var choosingPeriod = false
     @State private var replayIsPlaying = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage("map.showTravelPath") private var showTravelPath = false
+    @AppStorage("map.showTravelPath") private var showTravelPath = true
     @AppStorage("map.showPlacePercentages") private var showPlacePercentages = false
     var body: some View {
         GeometryReader { screen in
@@ -262,7 +262,7 @@ struct PlacesMapInsight: View {
     @State private var selectedTripID: String?
     @State private var preserveViewport = false
     @State private var playbackID: UUID?
-    @AppStorage("map.showTravelPath") private var replayPathsVisible = false
+    @AppStorage("map.showTravelPath") private var replayPathsVisible = true
     private var canReplay: Bool { paths.contains { PathReplayGeometry(samples: $0).distance > 0 } }
     private var selectedTrip: TravelTrip? { selectionIsCurrent ? trips.first { $0.id == selectedTripID } : nil }
     private var selected: PlaceMapItem? { selectionIsCurrent ? items.first { $0.id == selectedID } : nil }
