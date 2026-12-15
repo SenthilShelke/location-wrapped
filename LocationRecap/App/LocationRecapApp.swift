@@ -89,7 +89,7 @@ struct Dashboard: View {
                 let places = replay == 1 ? fixture.1 : replay == 2 ? [] : store.data.places
                 let window = replay == 0 ? Aggregation.window(containing: selectedDate, grain: grain, now: context.date) : DateInterval(start: start, duration: 86400)
                 let t = Aggregation.totals(visits: visits, places: places, window: window, includeTravel: includeTravel, ongoingUntil: replay == 0 ? context.date : nil, samples: replay == 0 ? (store.data.geographySamples ?? []) : [])
-                let geography = GeographyTimeline.totals(samples: replay == 0 ? (store.data.geographySamples ?? []) : Replay.geography(start: start), window: window, legacyVisits: replay == 0 ? store.data.visits : [], cutover: replay == 0 ? store.data.geographyStartedAt : nil, stationary: replay == 0 ? (store.data.stationaryStays ?? []) : [], activeSession: replay == 0 ? store.geographySession : nil, backfillThrough: replay == 0 ? store.data.geographyBackfillThrough : nil)
+                let geography = GeographyTimeline.totals(samples: replay == 0 ? (store.data.geographySamples ?? []) : Replay.geography(start: start), window: window, legacyVisits: replay == 0 ? store.data.visits : [], cutover: replay == 0 ? store.data.geographyStartedAt : nil, stationary: replay == 0 ? (store.data.stationaryStays ?? []) : [], activeSession: replay == 0 ? store.geographySession : nil, backfillThrough: replay == 0 ? store.data.geographyBackfillThrough : nil, ongoingUntil: replay == 0 ? context.date : nil)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 28) {
                         VStack(spacing: 12) {

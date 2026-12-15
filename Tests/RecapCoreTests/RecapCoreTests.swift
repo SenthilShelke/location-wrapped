@@ -670,15 +670,16 @@ final class RecapCoreTests: XCTestCase {
             GeographySample(timestamp: start.addingTimeInterval($0), received: start, latitude: 0, longitude: 0, accuracy: 100, session: session, geography: geo)
         }
         let t = GeographyTimeline.totals(samples: samples, window: DateInterval(start: start, duration: 86400), legacyVisits: visits, cutover: cutoff)
-        XCTAssertEqual(t.covered, 4200)
-        XCTAssertEqual(t.cities[visits[0].geography!.cityKey], 3600)
+        XCTAssertEqual(t.covered, 28800)
+        XCTAssertEqual(t.cities[visits[0].geography!.cityKey], 28200)
+        XCTAssertEqual(t.visitEstimated, 24600)
         XCTAssertEqual(t.cities[geo.cityKey], 600)
         let past = GeographyTimeline.totals(samples: samples, window: DateInterval(start: start, duration: 1800), legacyVisits: visits, cutover: cutoff)
         XCTAssertEqual(past.covered, 1800)
         XCTAssertNil(past.cities[geo.cityKey])
         let future = GeographyTimeline.totals(samples: samples, window: DateInterval(start: cutoff, duration: 3600), legacyVisits: visits, cutover: cutoff)
-        XCTAssertEqual(future.covered, 600)
-        XCTAssertNil(future.cities[visits[0].geography!.cityKey])
+        XCTAssertEqual(future.covered, 3600)
+        XCTAssertEqual(future.cities[visits[0].geography!.cityKey], 3000)
         let notStarted = GeographyTimeline.totals(samples: [], window: DateInterval(start: start, duration: 86400), legacyVisits: visits)
         XCTAssertEqual(notStarted.covered, 28800)
     }
@@ -1085,19 +1086,72 @@ final class RecapCoreTests: XCTestCase {
         XCTAssertEqual(try encoder.encode(archive.visits), beforeVisits)
         XCTAssertEqual(try encoder.encode(archive.geographySamples!), beforeSamples)
         let t = GeographyTimeline.totals(samples: samples, window: DateInterval(start: start, duration: 8 * 3600), legacyVisits: visits, cutover: start, backfillThrough: archive.geographyBackfillThrough)
-        XCTAssertEqual(t.covered, 4 * 3600)
+        XCTAssertEqual(t.covered, 8 * 3600)
         XCTAssertGreaterThan(t.visitEstimated, 0)
     }
-    func testBackfillOnlyFillsUncoveredTimeUntilFixedCutoff() {
+    func testClosedOvernightVisitFillsHistoricalSessionGapWithoutMutatingVisit() throws {
+        let geo = Geography(city: "Waterloo", region: "ON", country: "Canada")
+        let visit = Visit(latitude: 43, longitude: -80, accuracy: 10,
+            arrival: start.addingTimeInterval(18.5 * 3600), departure: start.addingTimeInterval(31 * 3600), geography: geo)
+        let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys
+        let before = try encoder.encode(visit)
+        let window = DateInterval(start: start, duration: 86400)
+        let result = GeographyTimeline.totals(samples: [], window: window, legacyVisits: [visit], cutover: start,
+            activeSession: UUID(), backfillThrough: start.addingTimeInterval(-86400))
+        XCTAssertEqual(result.cities[geo.cityKey], 5.5 * 3600)
+        XCTAssertEqual(result.visitEstimated, 5.5 * 3600)
+        XCTAssertEqual(result.covered, 5.5 * 3600)
+        XCTAssertEqual(try encoder.encode(visit), before)
+    }
+    func testVisitFallbackKeepsDirectCityReadingsAndDoesNotDoubleCount() {
+        let home = Geography(city: "Waterloo", region: "ON", country: "Canada")
+        let actual = Geography(city: "Toronto", region: "ON", country: "Canada")
+        let visit = Visit(latitude: 43, longitude: -80, accuracy: 10, arrival: start, departure: start.addingTimeInterval(3600), geography: home)
+        let session = UUID()
+        let samples = [60.0, 120].map { offset in
+            GeographySample(timestamp: start.addingTimeInterval(offset), received: start.addingTimeInterval(offset), latitude: 43.65, longitude: -79.38, accuracy: 5, session: session, geography: actual)
+        }
+        let result = GeographyTimeline.totals(samples: samples, window: DateInterval(start: start, duration: 3600), legacyVisits: [visit], cutover: start)
+        XCTAssertEqual(result.cities[actual.cityKey], 60)
+        XCTAssertEqual(result.cities[home.cityKey], 3540)
+        XCTAssertEqual(result.visitEstimated, 3540)
+        XCTAssertEqual(result.covered, 3600)
+        XCTAssertEqual(result.cities.values.reduce(0, +), result.covered)
+    }
+    func testOngoingGeographyFallbackStopsAtDepartureEvidenceAndClipsAtMidnight() {
+        let geo = Geography(city: "Waterloo", region: "ON", country: "Canada")
+        let open = Visit(latitude: 43, longitude: -80, accuracy: 10, arrival: start.addingTimeInterval(-3600), geography: geo)
+        let session = UUID()
+        let supporting = GeographySample(timestamp: start.addingTimeInterval(3600), received: start.addingTimeInterval(3600), latitude: 43, longitude: -80, accuracy: 5, session: session, geography: geo)
+        let away = GeographySample(timestamp: start.addingTimeInterval(7200), received: start.addingTimeInterval(7200), latitude: 44, longitude: -79, accuracy: 5, session: session, geography: nil)
+        let result = GeographyTimeline.totals(samples: [supporting, away], window: DateInterval(start: start, duration: 86400), legacyVisits: [open], cutover: start, ongoingUntil: start.addingTimeInterval(10800))
+        XCTAssertEqual(result.cities[geo.cityKey], 3600)
+        XCTAssertEqual(result.visitEstimated, 3600)
+        XCTAssertEqual(result.covered, 3600)
+        let live = GeographyTimeline.totals(samples: [], window: DateInterval(start: start, duration: 86400), legacyVisits: [open], cutover: start, ongoingUntil: start.addingTimeInterval(86400 + 3600))
+        XCTAssertEqual(live.cities[geo.cityKey], 86400)
+    }
+    func testVisitFallbackDoesNotInferTravelCitiesFromEndpoints() {
+        let home = Geography(city: "Waterloo", region: "ON", country: "Canada")
+        let work = Geography(city: "Toronto", region: "ON", country: "Canada")
+        let visits = [Visit(latitude: 43, longitude: -80, accuracy: 10, arrival: start, departure: start.addingTimeInterval(600), geography: home),
+                      Visit(latitude: 44, longitude: -79, accuracy: 10, arrival: start.addingTimeInterval(1800), departure: start.addingTimeInterval(2400), geography: work)]
+        let result = GeographyTimeline.totals(samples: [], window: DateInterval(start: start, duration: 3600), legacyVisits: visits, cutover: start)
+        XCTAssertEqual(result.covered, 1200)
+        XCTAssertEqual(result.missing, 2400)
+        XCTAssertEqual(result.cities[home.cityKey], 600)
+        XCTAssertEqual(result.cities[work.cityKey], 600)
+    }
+    func testCompletedVisitFallbackContinuesBeyondOldRepairCutoff() {
         let v = Replay.day(start: start).0
         let samples = Replay.geography(start: start)
         let cutoff = start.addingTimeInterval(14400)
         let t = GeographyTimeline.totals(samples: samples, window: DateInterval(start: start, duration: 28800), legacyVisits: v, cutover: start, backfillThrough: cutoff)
-        XCTAssertEqual(t.covered, 14400)
-        XCTAssertEqual(t.visitEstimated, 10800)
+        XCTAssertEqual(t.covered, 28800)
+        XCTAssertEqual(t.visitEstimated, 25200)
         XCTAssertEqual(t.cities.values.reduce(0, +), t.covered)
         XCTAssertEqual(t.countries.values.reduce(0, +), t.covered)
-        XCTAssertEqual(t.missing, 14400)
+        XCTAssertEqual(t.missing, 0)
     }
     func testSuggestedNameReusesExistingPlaceBeyondOldFiftyMeterLimit() {
         var visits = [Visit(latitude: 1, longitude: 1, accuracy: 500, arrival: start)]

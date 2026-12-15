@@ -682,7 +682,7 @@ enum GeographyTimeline {
         var geography: Geography?
         var priority: Int // observations, stationary evidence, historical, visit backfill
     }
-    static func totals(samples: [GeographySample], window: DateInterval, legacyVisits: [Visit] = [], cutover: Date? = nil, stationary: [StationaryStay] = [], activeSession: UUID? = nil, backfillThrough: Date? = nil) -> GeographyTotals {
+    static func totals(samples: [GeographySample], window: DateInterval, legacyVisits: [Visit] = [], cutover: Date? = nil, stationary: [StationaryStay] = [], activeSession: UUID? = nil, backfillThrough: Date? = nil, ongoingUntil: Date? = nil) -> GeographyTotals {
         var result = GeographyTotals(elapsed: window.duration)
         var segments: [Segment] = []
         func add(_ start: Date, _ end: Date, _ geography: Geography?, _ priority: Int) {
@@ -716,12 +716,21 @@ enum GeographyTimeline {
             let end = stay.end ?? (stay.session == activeSession ? window.end : stay.confirmed)
             add(max(stay.start, sampleStart), end, sample.geography, 1)
         }
-        if let backfill = backfillThrough {
-            let current = Aggregation.ongoingVisit(visits: visits, now: backfill)
-            for v in visits {
-                guard let a = v.arrival, let end = v.departure ?? (v.id == current?.id ? backfill : nil) else { continue }
-                add(max(a, sampleStart), min(end, backfill), v.geography, 3)
-            }
+        // A repair cutoff limits a one-time migration, not the lifetime of
+        // geography estimates. Completed visits remain evidence for every day.
+        // They only fill gaps: readings and monitored stationary intervals win.
+        for visit in visits {
+            guard let arrival = visit.arrival, let departure = visit.departure else { continue }
+            add(max(arrival, sampleStart), departure, visit.geography, 3)
+        }
+        // Only the latest open visit can extend, bounded by the caller's clock
+        // and independent departure evidence. Never bridge a journey or resume
+        // an old open visit simply because its departure callback is missing.
+        if let until = ongoingUntil ?? backfillThrough,
+           let current = Aggregation.ongoingVisit(visits: visits, now: until),
+           let arrival = current.arrival {
+            let end = Aggregation.estimatedVisitEnd(for: current, samples: samples, now: until)
+            add(max(arrival, sampleStart), end, current.geography, 3)
         }
         let edges = Set(segments.flatMap { [$0.interval.start, $0.interval.end] }).sorted()
         guard edges.count > 1 else { return result }
