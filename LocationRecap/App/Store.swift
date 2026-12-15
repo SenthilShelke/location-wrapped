@@ -160,7 +160,9 @@ struct AppleGeocoder: VisitGeocoder {
         geographyManager.activityType = .other
         geographyManager.pausesLocationUpdatesAutomatically = true
         geographyManager.allowsBackgroundLocationUpdates = true
-        geographyManager.showsBackgroundLocationIndicator = true
+        // Always authorization supports background capture without requesting
+        // the persistent blue status indicator. iOS retains system indicators.
+        geographyManager.showsBackgroundLocationIndicator = false
         refresh()
     }
     func persist() {
