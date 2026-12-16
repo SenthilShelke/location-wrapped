@@ -554,7 +554,7 @@ struct VisitList: View {
         NavigationStack {
             TimelineView(.periodic(from: .now, by: 60)) { context in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 24) {
+                    LazyVStack(alignment: .leading, spacing: 8, pinnedViews: [.sectionHeaders]) {
                         let pending = PendingVisits.count(store.data.visits, places: store.data.places)
                         if pending > 0 {
                             Label("\(pending) \(pending == 1 ? "stop needs" : "stops need") a name", systemImage: "exclamationmark.circle")
@@ -565,19 +565,31 @@ struct VisitList: View {
                                 .padding(.top, 48)
                         }
                         ForEach(groupedVisits(), id: \.day) { group in
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text(dayLabel(group.day)).font(.title3.weight(.semibold)).padding(.top, 4)
+                            Section {
                                 ForEach(group.visits) { visit in
                                     NavigationLink { VisitDetail(id: visit.id) } label: {
                                         VisitTimelineRow(visit: visit, places: store.data.places, current: Aggregation.ongoingVisit(visits: store.data.visits, now: context.date, samples: store.data.geographySamples ?? [])?.id == visit.id,
                                             away: Aggregation.departureEvidence(for: visit, samples: store.data.geographySamples ?? [], now: context.date) != nil, now: context.date)
                                     }.buttonStyle(.plain)
                                 }
+                            } header: {
+                                Text(dayLabel(group.day))
+                                    .font(.title3.weight(.semibold))
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.vertical, 12)
+                                    .background(Color(uiColor: .systemBackground))
+                                    .accessibilityAddTraits(.isHeader)
                             }
                         }
                     }.padding(.horizontal, 24).padding(.top, 8).padding(.bottom, 32)
-                }.background(Color(uiColor: .systemBackground))
-            }.navigationTitle("Visits")
+                }
+                // Keep cards inside the safe-area viewport, including during
+                // overscroll, rather than letting them bleed behind the status bar.
+                .clipped()
+                .background(Color(uiColor: .systemBackground))
+            }
+            .toolbar(.hidden, for: .navigationBar)
+            .background(Color(uiColor: .systemBackground).ignoresSafeArea())
         }
     }
     private func dayLabel(_ day: Date) -> String {
