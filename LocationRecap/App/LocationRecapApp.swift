@@ -893,11 +893,12 @@ struct VisitDetail: View {
 struct SettingsView: View {
     @EnvironmentObject var store: Store
     @State private var editingPlace: SavedPlace?
-    var permission: String {
+    private var ready: Bool { store.data.enabled && store.authorization == .authorizedAlways && store.precise && store.persistenceError == nil }
+    private var permission: String {
         switch store.authorization {
         case .authorizedAlways: return "Always"
-        case .authorizedWhenInUse: return "While using · enable Always in Settings"
-        case .denied: return "Denied"
+        case .authorizedWhenInUse: return "While using the app"
+        case .denied: return "Off in Settings"
         case .restricted: return "Restricted"
         default: return "Not requested"
         }
@@ -905,66 +906,94 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("Background capture") {
-                    Text("Allow Always access so iOS can deliver stops while your phone is locked. Visits stay on this iPhone. Apple receives coordinates when resolving geography or searching for nearby place suggestions.")
-                    LabeledContent("Permission", value: permission)
-                    LabeledContent("Accuracy", value: store.precise ? "Precise" : "Reduced")
-                    LabeledContent("Capture requested", value: store.data.enabled ? "Enabled" : "Disabled")
-                    Text("Background readiness: \(store.data.enabled && store.authorization == .authorizedAlways ? "Ready for device trial" : "Setup required")")
-                    Button("Enable capture / request Always", action: store.enable)
-                    Button("Disable capture", action: store.disable)
-                    Link("Open app Settings", destination: URL(string: UIApplication.openSettingsURLString)!)
-                    Text("Force-quitting, shutdown, revoked permission and delayed delivery can leave gaps. Reopen to resume. Estimated time is labeled.").font(.caption)
+                Section {
+                    HStack(alignment: .top, spacing: 14) {
+                        Image(systemName: ready ? "location.circle.fill" : "location.slash.circle.fill")
+                            .font(.largeTitle).foregroundStyle(ready ? Color.teal : Color.secondary)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(ready ? "Ready to capture" : store.data.enabled ? "Finish setting up" : "Capture is paused")
+                                .font(.title3.weight(.bold))
+                            Text(ready ? "Go about your day. New stops appear in Visits when your iPhone detects them." : "Allow Always and Precise Location to record your stops in the background.")
+                                .font(.subheadline).foregroundStyle(.secondary)
+                        }
+                    }.padding(.vertical, 8)
+                    Toggle("Location capture", isOn: Binding(get: { store.data.enabled }, set: { enabled in
+                        if enabled { store.enable() } else { store.disable() }
+                    })).tint(.teal)
+                    if store.authorization != .authorizedAlways || !store.precise {
+                        Button("Set up location access", systemImage: "location.fill", action: store.enable)
+                        Link("Open iPhone Settings", destination: URL(string: UIApplication.openSettingsURLString)!)
+                    }
+                    DisclosureGroup("Location access") {
+                        LabeledContent("Permission", value: permission)
+                        LabeledContent("Accuracy", value: store.precise ? "Precise" : "Reduced")
+                        Text("Reopen the app after force-quitting it. iOS can delay visit updates, so stops may appear after you leave.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                 }
-                Section("Visit notifications") {
-                    Toggle("Pending visit alerts", isOn: $store.visitNotificationsEnabled)
+                if let error = store.persistenceError {
+                    Section("Storage needs attention") { Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red) }
+                }
+                Section {
+                    Toggle(isOn: $store.visitNotificationsEnabled) {
+                        Label("Visits to name", systemImage: "bell.badge.fill").foregroundStyle(.primary)
+                    }.tint(.teal)
                     LabeledContent("Permission", value: store.notificationStatus)
                     if store.notificationStatus == "Not requested" {
-                        Button("Allow visit notifications") { store.prepareFirstLaunch() }
+                        Button("Allow notifications") { store.prepareFirstLaunch() }
                     }
                     if store.notificationStatus == "Off in Settings" {
-                        Link("Allow notifications in Settings", destination: URL(string: UIApplication.openSettingsURLString)!)
+                        Link("Open notification settings", destination: URL(string: UIApplication.openSettingsURLString)!)
                     }
-                }
-                Section("About") {
-                    NavigationLink("Privacy policy") { PrivacyPolicyView() }
-                    LabeledContent("Version", value: "\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "") (\(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""))")
-                }
-                if let error = store.persistenceError { Section("Storage error") { Text(error).foregroundStyle(.red) } }
-                Section("Geography") {
-                    LabeledContent("Sampler", value: store.geographyStatus)
-                    LabeledContent("Location readings", value: "\(store.data.geographySamples?.count ?? 0)")
-                    LabeledContent("Route points", value: "\(store.data.routeSamples?.count ?? 0)")
-                    if let repaired = store.data.supersededVisits, !repaired.isEmpty {
-                        LabeledContent("Archived duplicate visits", value: "\(repaired.count)")
-                    }
-                    if let sample = store.data.geographySamples?.last {
-                        Text("Last reading: \(sample.timestamp.formatted()) · ±\(Int(sample.accuracy)) m").font(.caption)
-                    }
-                    if let resolved = store.data.geographySamples?.last(where: { $0.geography != nil }) {
-                        Text("Last resolved geography: \(resolved.geography!.cityKey) at \(resolved.timestamp.formatted())").font(.caption)
-                    }
-                    Text("Fresh readings establish a low-power monitored area, so city time can continue while stationary. Area exits and new readings update it. Time is estimated; delayed updates, restarts or unavailable monitoring can leave gaps. Routes use best accuracy while moving, then reduce sampling at stops. Low Power Mode increases the movement filter from 5 m to 10 m.").font(.caption).foregroundStyle(.secondary)
-                    Button(store.resolving ? "Resolving…" : "Retry unknown geography") { Task { await store.resolveUnknown() } }.disabled(store.resolving)
-                }
-                Section("Saved places") {
+                } header: { Text("Notifications") }
+                  footer: { Text("A reminder for new stops that need a name. Returning to a saved place stays quiet.") }
+                Section {
                     if HomePlace.current(in: store.data.places) == nil {
-                        NavigationLink { HomeSetupView() } label: { Label("Home · not set", systemImage: "house") }
+                        NavigationLink { HomeSetupView() } label: { Label("Set up Home", systemImage: "house.fill").foregroundStyle(Color.primary) }
                     }
-                    ForEach(store.data.places) { p in
-                        VStack(alignment: .leading) { HStack { if p.isHome == true { Image(systemName: "house.fill") }; Text(p.name) }; Text("\(Int(p.radius)) m radius").font(.caption)
-                            NavigationLink {
-                                PlaceTagEditor(placeID: p.id)
-                            } label: {
-                                LabeledContent("Tags", value: (p.tags ?? []).isEmpty ? "None" : (p.tags ?? []).joined(separator: ", "))
+                    ForEach(store.data.places) { place in
+                        DisclosureGroup {
+                            LabeledContent("Matching radius", value: "\(Int(place.radius)) m")
+                            Slider(value: Binding(get: { store.data.places.first(where: { $0.id == place.id })?.radius ?? place.radius }, set: { value in
+                                if let i = store.data.places.firstIndex(where: { $0.id == place.id }) { store.data.places[i].radius = value; store.persist() }
+                            }), in: 25...1000, step: 25).accessibilityLabel("Matching radius for \(place.name)")
+                            Button("Edit location", systemImage: "mappin.and.ellipse") { editingPlace = place }
+                            NavigationLink { PlaceTagEditor(placeID: place.id) } label: {
+                                LabeledContent("Tags", value: (place.tags ?? []).isEmpty ? "Add tags" : (place.tags ?? []).joined(separator: ", "))
                             }
-                            Button("Edit location", systemImage: "mappin.and.ellipse") { editingPlace = p }
-                            Slider(value: Binding(get: { p.radius }, set: { value in if let i = store.data.places.firstIndex(where: { $0.id == p.id }) { store.data.places[i].radius = value; store.persist() } }), in: 25...1000, step: 25)
+                        } label: {
+                            Label(place.name, systemImage: place.isHome == true ? "house.fill" : "mappin.circle.fill").foregroundStyle(.primary)
                         }
                     }
-                }
-                Section("Diagnostics") { ForEach(Array(store.data.diagnostics.reversed().enumerated()), id: \.offset) { _, text in Text(text).font(.caption) } }
-            }.navigationTitle("Capture & diagnostics")
+                    if store.data.places.isEmpty { Text("Name a stop in Visits to save your first place.").foregroundStyle(.secondary) }
+                } header: { Text("Saved places") }
+                Section {
+                    DisclosureGroup("Advanced capture details") {
+                        LabeledContent("Location status", value: store.geographyStatus)
+                        LabeledContent("Location readings", value: "\(store.data.geographySamples?.count ?? 0)")
+                        LabeledContent("Route points", value: "\(store.data.routeSamples?.count ?? 0)")
+                        if let archived = store.data.supersededVisits, !archived.isEmpty {
+                            LabeledContent("Archived duplicate visits", value: "\(archived.count)")
+                        }
+                        if let sample = store.data.geographySamples?.last {
+                            Text("Last reading: \(sample.timestamp.formatted()) · ±\(Int(sample.accuracy)) m").font(.caption)
+                        }
+                        if let resolved = store.data.geographySamples?.last(where: { $0.geography != nil }) {
+                            Text("Last resolved geography: \(resolved.geography!.cityKey) at \(resolved.timestamp.formatted())").font(.caption)
+                        }
+                        DisclosureGroup("How capture works") {
+                            Text("Fresh readings establish a low-power monitored area, so city time can continue while stationary. Area exits and new readings update it. Time is estimated; delayed updates, restarts or unavailable monitoring can leave gaps. Routes use best accuracy while moving, then reduce sampling at stops. Low Power Mode increases the movement filter from 5 m to 10 m.").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Button(store.resolving ? "Resolving…" : "Retry unknown geography") { Task { await store.resolveUnknown() } }.disabled(store.resolving)
+                        DisclosureGroup("Capture log") {
+                            ForEach(Array(store.data.diagnostics.reversed().enumerated()), id: \.offset) { _, text in Text(text).font(.caption) }
+                        }
+                    }
+                    NavigationLink("Privacy policy") { PrivacyPolicyView() }
+                    LabeledContent("Version", value: "\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "") (\(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""))")
+                } header: { Text("About & support") }
+                  footer: { Text("Your history stays on this iPhone. Apple receives coordinates for place searches and geography lookups.") }
+            }.navigationTitle("Capture").tint(.teal)
                 .sheet(item: $editingPlace) { place in SavedPlaceLocationEditor(placeID: place.id) }
         }
     }
