@@ -350,19 +350,24 @@ struct PlaceSuggestion: Identifiable {
     var applePlaceID: String?
 }
 enum PlaceSuggestions {
+    static func existingPlace(for suggestion: PlaceSuggestion, in places: [SavedPlace]) -> SavedPlace? {
+        places.first {
+            (suggestion.applePlaceID != nil && $0.applePlaceID == suggestion.applePlaceID) ||
+            PlaceNaming.key($0.name) == PlaceNaming.key(suggestion.name)
+        }
+    }
     static func canSuggest(_ visit: Visit, places: [SavedPlace]) -> Bool {
         guard visit.manualPlaceID == nil, !visit.manualUnassigned, visit.isMiscellaneous != true else { return false }
         if case .assigned = Matching.place(visit, in: places) { return false }
         return true
     }
     // A confirmation cannot overwrite an existing manual decision or edit a saved circle.
-    @discardableResult static func confirm(_ suggestion: PlaceSuggestion, visitID: UUID, radius: Double, visits: inout [Visit], places: inout [SavedPlace]) -> Bool {
+    @discardableResult static func confirm(_ suggestion: PlaceSuggestion, visitID: UUID, radius: Double, circle: PlaceCircle? = nil, visits: inout [Visit], places: inout [SavedPlace]) -> Bool {
         guard let index = visits.firstIndex(where: { $0.id == visitID }), canSuggest(visits[index], places: places) else { return false }
-        let existing = places.first {
-            (suggestion.applePlaceID != nil && $0.applePlaceID == suggestion.applePlaceID) ||
-            PlaceNaming.key($0.name) == PlaceNaming.key(suggestion.name)
-        }
-        let place = existing ?? SavedPlace(name: suggestion.name, latitude: suggestion.latitude, longitude: suggestion.longitude, radius: radius, applePlaceID: suggestion.applePlaceID)
+        let existing = existingPlace(for: suggestion, in: places)
+        let chosen = circle ?? PlaceCircle(latitude: suggestion.latitude, longitude: suggestion.longitude, radius: radius)
+        guard chosen.isValid else { return false }
+        let place = existing ?? SavedPlace(name: suggestion.name, latitude: chosen.latitude, longitude: chosen.longitude, radius: chosen.radius, applePlaceID: suggestion.applePlaceID)
         if existing == nil { places.append(place) }
         else if let i = places.firstIndex(where: { $0.id == place.id }), places[i].applePlaceID == nil {
             places[i].applePlaceID = suggestion.applePlaceID
@@ -857,8 +862,34 @@ enum PlaceTags {
     }
 }
 
+/// A user-confirmed saved-place circle, independent of any detected visit fix.
+struct PlaceCircle: Equatable {
+    var latitude: Double
+    var longitude: Double
+    var radius: Double
+    var isValid: Bool {
+        latitude.isFinite && longitude.isFinite && radius.isFinite &&
+        (-90...90).contains(latitude) && (-180...180).contains(longitude) && (25...1000).contains(radius)
+    }
+    init(latitude: Double, longitude: Double, radius: Double) {
+        self.latitude = latitude; self.longitude = longitude; self.radius = radius
+    }
+    init(_ place: SavedPlace) { self.init(latitude: place.latitude, longitude: place.longitude, radius: place.radius) }
+}
+
 enum CustomPlaceResult: Equatable { case saved(UUID), duplicate(UUID), invalid }
 enum PlaceNaming {
+    @discardableResult static func saveCircle(_ circle: PlaceCircle, placeID: UUID, visits: inout [Visit], places: inout [SavedPlace]) -> Bool {
+        guard circle.isValid, let index = places.firstIndex(where: { $0.id == placeID }) else { return false }
+        // Preserve all visits currently assigned here before changing matching
+        // geometry. Their detected coordinates, timestamps and geography stay raw.
+        let assigned = visits.indices.filter { Matching.place(visits[$0], in: places) == .assigned(placeID) }
+        for i in assigned { VisitAssignment.apply(.place(placeID), to: &visits[i]) }
+        places[index].latitude = circle.latitude
+        places[index].longitude = circle.longitude
+        places[index].radius = circle.radius
+        return true
+    }
     @discardableResult static func saveRadius(_ radius: Double, placeID: UUID, visitID: UUID, visits: inout [Visit], places: inout [SavedPlace]) -> Bool {
         guard radius.isFinite, (25...1000).contains(radius),
               let p = places.firstIndex(where: { $0.id == placeID }),
@@ -876,13 +907,15 @@ enum PlaceNaming {
         name.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: Locale(identifier: "en_US_POSIX"))
             .split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
     }
-    static func saveCustom(name: String, visitID: UUID, radius: Double, visits: inout [Visit], places: inout [SavedPlace]) -> CustomPlaceResult {
+    static func saveCustom(name: String, visitID: UUID, radius: Double, circle: PlaceCircle? = nil, visits: inout [Visit], places: inout [SavedPlace]) -> CustomPlaceResult {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key(trimmed).isEmpty, let i = visits.firstIndex(where: { $0.id == visitID }) else { return .invalid }
         if key(trimmed) == "home", let home = HomePlace.current(in: places) { return .duplicate(home.id) }
         if let existing = places.first(where: { key($0.name) == key(trimmed) }) { return .duplicate(existing.id) }
         let v = visits[i]
-        let place = SavedPlace(name: trimmed, latitude: v.latitude, longitude: v.longitude, radius: radius, isHome: key(trimmed) == "home" ? true : nil)
+        let chosen = circle ?? PlaceCircle(latitude: v.latitude, longitude: v.longitude, radius: radius)
+        guard chosen.isValid else { return .invalid }
+        let place = SavedPlace(name: trimmed, latitude: chosen.latitude, longitude: chosen.longitude, radius: chosen.radius, isHome: key(trimmed) == "home" ? true : nil)
         places.append(place)
         visits[i].manualPlaceID = place.id
         visits[i].manualUnassigned = false
@@ -975,7 +1008,7 @@ enum HomePlace {
         }
         archive.homeRoleVersion = 1
     }
-    @discardableResult static func assign(visitID: UUID, in archive: inout Archive) -> Bool {
+    @discardableResult static func assign(visitID: UUID, circle: PlaceCircle? = nil, in archive: inout Archive) -> Bool {
         guard let i = archive.visits.firstIndex(where: { $0.id == visitID }) else { return false }
         let visit = archive.visits[i]
         let homeID: UUID
@@ -984,7 +1017,9 @@ enum HomePlace {
             archive.places[p].isHome = true
             homeID = id
         } else {
-            let place = SavedPlace(name: "Home", latitude: visit.latitude, longitude: visit.longitude, radius: max(150, min(1000, visit.accuracy * 2)), isHome: true)
+            let chosen = circle ?? PlaceCircle(latitude: visit.latitude, longitude: visit.longitude, radius: max(150, min(1000, visit.accuracy * 2)))
+            guard chosen.isValid else { return false }
+            let place = SavedPlace(name: "Home", latitude: chosen.latitude, longitude: chosen.longitude, radius: chosen.radius, isHome: true)
             archive.places.append(place); homeID = place.id
         }
         VisitAssignment.apply(.place(homeID), to: &archive.visits[i])

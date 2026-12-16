@@ -671,6 +671,8 @@ struct VisitDetail: View {
     @StateObject private var nearby = NearbyPlaceSearch()
     @State private var pendingSuggestion: PlaceSuggestion?
     @State private var duplicatePlaceID: UUID?
+    @State private var placeDraft: NewPlaceDraft?
+    @State private var editingPlace: SavedPlace?
     private var assignedPlace: SavedPlace? {
         guard let visit = store.data.visits.first(where: { $0.id == id }),
               case .assigned(let placeID) = Matching.place(visit, in: store.data.places) else { return nil }
@@ -688,19 +690,37 @@ struct VisitDetail: View {
             Form {
                 Section {
                     Map(initialPosition: .region(MKCoordinateRegion(center: circleCenter, latitudinalMeters: max(2000, (assignedPlace?.radius ?? 150) * 3), longitudinalMeters: max(2000, (assignedPlace?.radius ?? 150) * 3)))) {
-                        Marker("Visit", coordinate: center)
+                        if let place = assignedPlace {
+                            Marker(place.name, systemImage: place.isHome == true ? "house.fill" : "mappin", coordinate: circleCenter).tint(.teal)
+                            if Matching.distance(v.latitude, v.longitude, place.latitude, place.longitude) > 15 {
+                                Annotation("Detected visit", coordinate: center) {
+                                    Circle().fill(.blue).frame(width: 12, height: 12).overlay { Circle().stroke(.white, lineWidth: 2) }
+                                }.annotationTitles(.visible)
+                            }
+                        } else {
+                            Marker("Detected visit", coordinate: center).tint(.blue)
+                        }
                         if v.isMiscellaneous != true {
                             MapCircle(center: circleCenter, radius: radius).foregroundStyle(.teal.opacity(0.2))
                         }
                         ForEach(PlaceSuggestions.canSuggest(v, places: store.data.places) ? nearby.suggestions : []) { suggestion in
                             Marker(suggestion.name, coordinate: CLLocationCoordinate2D(latitude: suggestion.latitude, longitude: suggestion.longitude)).tint(.orange)
                         }
-                    }.frame(height: 260)
+                    }.frame(height: 260).id("\(id)-\(circleCenter.latitude)-\(circleCenter.longitude)")
+                    if let place = assignedPlace {
+                        HStack {
+                            Label(place.name, systemImage: place.isHome == true ? "house.fill" : "mappin").foregroundStyle(.teal)
+                            if Matching.distance(v.latitude, v.longitude, place.latitude, place.longitude) > 15 {
+                                Spacer()
+                                Label("Detected visit", systemImage: "circle.fill").foregroundStyle(.blue)
+                            }
+                        }.font(.caption).accessibilityElement(children: .combine)
+                    }
                     Text("Accuracy: ±\(Int(v.accuracy)) m · \(v.latitude), \(v.longitude)").font(.caption)
                 }
                 Section("Assignment") {
                     Picker("Assign this visit", selection: Binding(get: { assignedPlace?.isHome == true ? VisitAssignment.home : VisitAssignment.selection(for: v) }, set: { value in
-                        if value == .home { store.assignHome(visitID: id); return }
+                        if value == .home { requestHome(for: v); return }
                         VisitAssignment.apply(value, to: &store.data.visits[index])
                         store.persist()
                     })) {
@@ -717,7 +737,11 @@ struct VisitDetail: View {
                         Text("Nearby options, not a confirmed location. Choose a name to save and assign this visit, or enter your own below.").font(.caption).foregroundStyle(.secondary)
                         if nearby.loading { ProgressView("Finding nearby places…") }
                         ForEach(nearby.suggestions) { suggestion in
-                            Button { pendingSuggestion = suggestion } label: {
+                            Button {
+                                if PlaceSuggestions.existingPlace(for: suggestion, in: store.data.places) != nil { pendingSuggestion = suggestion }
+                                else { placeDraft = NewPlaceDraft(kind: .suggestion(suggestion), name: suggestion.name,
+                                    circle: PlaceCircle(latitude: suggestion.latitude, longitude: suggestion.longitude, radius: radius)) }
+                            } label: {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(suggestion.name).font(.headline)
                                     Text("\(Int(suggestion.distance.rounded())) m from visit · \(suggestion.address)").font(.caption).foregroundStyle(.secondary)
@@ -726,7 +750,7 @@ struct VisitDetail: View {
                         }
                         if let message = nearby.message { Text(message).font(.caption) }
                         Button("Retry nearby search") { Task { await nearby.load(for: v) } }.disabled(nearby.loading)
-                        Text("Search sends this visit’s coordinates to Apple. Saved places change only when you confirm. New circles use the radius below.").font(.caption).foregroundStyle(.secondary)
+                        Text("Search sends this visit’s coordinates to Apple. Saved places change only when you confirm. You can position a new place and adjust its radius before saving.").font(.caption).foregroundStyle(.secondary)
                     }
                     .task(id: id) { await nearby.load(for: v) }
                     .onDisappear { nearby.cancel() }
@@ -738,13 +762,14 @@ struct VisitDetail: View {
                             Text(place.name)
                         }.font(.headline)
                         if HomePlace.current(in: store.data.places) == nil {
-                            Button("Set as Home", systemImage: "house") { store.assignHome(visitID: id) }
+                            Button("Set as Home", systemImage: "house") { requestHome(for: v) }
                         }
                         NavigationLink {
                             PlaceTagEditor(placeID: place.id)
                         } label: {
                             LabeledContent("Tags", value: PlaceTags.cleaned(place.tags ?? []).joined(separator: ", ").isEmpty ? "None" : PlaceTags.cleaned(place.tags ?? []).joined(separator: ", "))
                         }
+                        Button("Edit location", systemImage: "mappin.and.ellipse") { editingPlace = place }
                         Slider(value: $radius, in: 25...1000, step: 25)
                             .accessibilityLabel("Matching radius")
                             .accessibilityValue("\(Int(radius)) meters")
@@ -758,29 +783,36 @@ struct VisitDetail: View {
                         }.disabled(radius == place.radius)
                     }
                 } else if v.isMiscellaneous != true {
-                    Section("Save a custom place at this visit") {
+                    Section("Save a new place") {
                         TextField("Home, Work, Gym…", text: $name)
                         Slider(value: $radius, in: 25...1000, step: 25)
                             .accessibilityLabel("Matching radius")
                             .accessibilityValue("\(Int(radius)) meters")
                         Text("Matching radius: \(Int(radius)) meters")
-                        Button("Save and assign") {
-                            var updated = store.data
-                            switch PlaceNaming.saveCustom(name: name, visitID: id, radius: radius, visits: &updated.visits, places: &updated.places) {
-                            case .saved:
-                                store.data = updated
-                                store.persist()
-                                name = ""
-                            case .duplicate(let placeID): duplicatePlaceID = placeID
-                            case .invalid: break
-                            }
+                        Button("Position and save") {
+                            let key = PlaceNaming.key(name)
+                            if key == "home", let home = HomePlace.current(in: store.data.places) { duplicatePlaceID = home.id }
+                            else if let existing = store.data.places.first(where: { PlaceNaming.key($0.name) == key }) { duplicatePlaceID = existing.id }
+                            else { placeDraft = NewPlaceDraft(kind: .custom(name), name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+                                circle: PlaceCircle(latitude: v.latitude, longitude: v.longitude, radius: radius)) }
                         }.disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
                 }
 
             }.navigationTitle("Visit details")
+                .toolbar(.visible, for: .navigationBar)
+                .sheet(item: $placeDraft) { draft in
+                    PlaceLocationEditor(name: draft.name, circle: draft.circle, detectedVisit: v,
+                        isHome: draft.isHome, saveTitle: draft.isHome ? "Set Home" : "Save and assign") { circle in
+                        saveDraft(draft, circle: circle)
+                    }
+                }
+                .sheet(item: $editingPlace) { place in
+                    SavedPlaceLocationEditor(placeID: place.id, detectedVisit: v)
+                }
                 .onAppear { loadPlaceDraft() }
                 .onChange(of: assignedPlace?.id) { _, _ in loadPlaceDraft() }
+                .onChange(of: assignedPlace?.radius) { _, value in radius = value ?? 150 }
                 .alert("Save and assign this place?", isPresented: Binding(get: { pendingSuggestion != nil }, set: { if !$0 { pendingSuggestion = nil } })) {
                     Button("Save and assign") {
                         if let suggestion = pendingSuggestion {
@@ -811,6 +843,32 @@ struct VisitDetail: View {
                 }
         }
     }
+    private func requestHome(for visit: Visit) {
+        if HomePlace.current(in: store.data.places) != nil { store.assignHome(visitID: visit.id); return }
+        let circle = assignedPlace.map(PlaceCircle.init) ?? PlaceCircle(latitude: visit.latitude, longitude: visit.longitude, radius: radius)
+        placeDraft = NewPlaceDraft(kind: .home, name: "Home", circle: circle)
+    }
+    private func saveDraft(_ draft: NewPlaceDraft, circle: PlaceCircle) -> String? {
+        if case .home = draft.kind {
+            return store.assignHome(visitID: id, circle: circle) ? nil : store.persistenceError ?? "This visit is no longer available."
+        }
+        var updated = store.data
+        switch draft.kind {
+        case .custom(let name):
+            switch PlaceNaming.saveCustom(name: name, visitID: id, radius: circle.radius, circle: circle, visits: &updated.visits, places: &updated.places) {
+            case .saved: break
+            case .duplicate: return "A place with this name already exists. Cancel and choose it from Assignment."
+            case .invalid: return "Check the name, location and radius, then try again."
+            }
+        case .suggestion(let suggestion):
+            guard PlaceSuggestions.confirm(suggestion, visitID: id, radius: circle.radius, circle: circle, visits: &updated.visits, places: &updated.places) else {
+                return "This visit has changed. Cancel and check its assignment."
+            }
+        case .home: return nil
+        }
+        store.data = updated; store.persist()
+        return store.persistenceError
+    }
     func matchLabel(_ v: Visit) -> String {
         switch Matching.place(v, in: store.data.places) {
         case .miscellaneous: return "Miscellaneous"
@@ -822,6 +880,7 @@ struct VisitDetail: View {
 }
 struct SettingsView: View {
     @EnvironmentObject var store: Store
+    @State private var editingPlace: SavedPlace?
     var permission: String {
         switch store.authorization {
         case .authorizedAlways: return "Always"
@@ -887,12 +946,14 @@ struct SettingsView: View {
                             } label: {
                                 LabeledContent("Tags", value: (p.tags ?? []).isEmpty ? "None" : (p.tags ?? []).joined(separator: ", "))
                             }
+                            Button("Edit location", systemImage: "mappin.and.ellipse") { editingPlace = p }
                             Slider(value: Binding(get: { p.radius }, set: { value in if let i = store.data.places.firstIndex(where: { $0.id == p.id }) { store.data.places[i].radius = value; store.persist() } }), in: 25...1000, step: 25)
                         }
                     }
                 }
                 Section("Diagnostics") { ForEach(Array(store.data.diagnostics.reversed().enumerated()), id: \.offset) { _, text in Text(text).font(.caption) } }
             }.navigationTitle("Capture & diagnostics")
+                .sheet(item: $editingPlace) { place in SavedPlaceLocationEditor(placeID: place.id) }
         }
     }
 }
@@ -1019,18 +1080,225 @@ struct HomeSetupView: View {
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
                 .sheet(isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } })) {
                     if let visit = confirming {
-                        NavigationStack {
-                            VStack(spacing: 20) {
-                                Map(initialPosition: .region(MKCoordinateRegion(center: .init(latitude: visit.latitude, longitude: visit.longitude), latitudinalMeters: 1500, longitudinalMeters: 1500))) {
-                                    Marker("Home", systemImage: "house.fill", coordinate: .init(latitude: visit.latitude, longitude: visit.longitude))
-                                }.frame(height: 280).clipShape(RoundedRectangle(cornerRadius: 20))
-                                Text("Use this location as Home?").font(.headline)
-                                Button("Set Home", systemImage: "house.fill") { store.assignHome(visitID: visit.id); confirming = nil; dismiss() }.buttonStyle(.borderedProminent)
-                            }.padding().navigationTitle("Confirm Home").navigationBarTitleDisplayMode(.inline)
-                                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { confirming = nil } } }
+                        let assigned = store.data.places.first { Matching.place(visit, in: store.data.places) == .assigned($0.id) }
+                        PlaceLocationEditor(name: "Home", circle: assigned.map(PlaceCircle.init) ?? PlaceCircle(latitude: visit.latitude, longitude: visit.longitude, radius: max(150, min(1000, visit.accuracy * 2))),
+                            detectedVisit: visit, isHome: true, saveTitle: "Set Home") { circle in
+                            guard store.assignHome(visitID: visit.id, circle: circle) else { return store.persistenceError ?? "This visit is no longer available." }
+                            return nil
                         }
                     }
                 }
         }.tint(.teal)
+    }
+}
+
+private struct NewPlaceDraft: Identifiable {
+    enum Kind { case custom(String), suggestion(PlaceSuggestion), home }
+    let id = UUID()
+    let kind: Kind
+    let name: String
+    let circle: PlaceCircle
+    var isHome: Bool {
+        if case .home = kind { return true }
+        return PlaceNaming.key(name) == "home"
+    }
+}
+
+/// Edits a real saved record, never a copy or a visit's raw coordinate.
+private struct SavedPlaceLocationEditor: View {
+    @EnvironmentObject var store: Store
+    let placeID: UUID
+    var detectedVisit: Visit? = nil
+    var body: some View {
+        if let place = store.data.places.first(where: { $0.id == placeID }) {
+            PlaceLocationEditor(name: place.name, circle: PlaceCircle(place), detectedVisit: detectedVisit,
+                isHome: place.isHome == true, saveTitle: "Save") { circle in
+                var updated = store.data
+                guard PlaceNaming.saveCircle(circle, placeID: placeID, visits: &updated.visits, places: &updated.places) else {
+                    return "This saved place is no longer available."
+                }
+                store.data = updated; store.persist()
+                return store.persistenceError
+            }
+        } else { ContentUnavailableView("Place unavailable", systemImage: "mappin.slash") }
+    }
+}
+
+private struct PlaceLocationEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    let name: String
+    let detectedVisit: Visit?
+    let isHome: Bool
+    let saveTitle: String
+    let onSave: (PlaceCircle) -> String?
+    private let original: PlaceCircle
+    @State private var circle: PlaceCircle
+    @State private var resetLocation = UUID()
+    @State private var error: String?
+    init(name: String, circle: PlaceCircle, detectedVisit: Visit? = nil, isHome: Bool = false,
+         saveTitle: String, onSave: @escaping (PlaceCircle) -> String?) {
+        self.name = name; self.original = circle; self.detectedVisit = detectedVisit
+        self.isHome = isHome; self.saveTitle = saveTitle; self.onSave = onSave
+        _circle = State(initialValue: circle)
+    }
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                Text("Touch and hold the pin, then drag it to position \(name).")
+                    .font(.subheadline).multilineTextAlignment(.center).padding()
+                PlacePinMap(circle: $circle, name: name, isHome: isHome,
+                    detectedVisit: detectedVisit, resetLocation: resetLocation)
+                    .accessibilityLabel("Place location map for \(name)")
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Label(name, systemImage: isHome ? "house.fill" : "mappin").font(.headline).foregroundStyle(.teal)
+                        Spacer()
+                        Button("Reset location") {
+                            circle.latitude = original.latitude; circle.longitude = original.longitude
+                            resetLocation = UUID()
+                        }.font(.subheadline).frame(minHeight: 44)
+                    }
+                    HStack {
+                        Text("Matching radius").font(.subheadline)
+                        Spacer()
+                        Text("\(Int(circle.radius)) m").font(.subheadline.weight(.semibold)).monospacedDigit()
+                    }
+                    Slider(value: $circle.radius, in: 25...1000, step: 25).accessibilityLabel("Matching radius")
+                }.padding()
+            }.navigationTitle("Position place").navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(saveTitle) {
+                            if let message = onSave(circle) { error = message }
+                            else { dismiss() }
+                        }.disabled(!circle.isValid)
+                    }
+                }
+                .alert("Couldn’t save place", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+                    Button("OK", role: .cancel) { error = nil }
+                } message: { Text(error ?? "") }
+        }.tint(.teal)
+    }
+}
+
+/// Camera gestures never edit the saved location; only dropping this pin does.
+private struct PlacePinMap: UIViewRepresentable {
+    @Binding var circle: PlaceCircle
+    let name: String
+    let isHome: Bool
+    let detectedVisit: Visit?
+    let resetLocation: UUID
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+    func makeUIView(context: Context) -> MKMapView {
+        let map = MKMapView()
+        map.delegate = context.coordinator
+        map.preferredConfiguration = MKStandardMapConfiguration(elevationStyle: .flat)
+        map.isPitchEnabled = false
+        map.isRotateEnabled = false
+        let coordinator = context.coordinator
+        coordinator.pin.title = name
+        coordinator.pin.coordinate = .init(latitude: circle.latitude, longitude: circle.longitude)
+        map.addAnnotation(coordinator.pin)
+        if let visit = detectedVisit {
+            coordinator.detected.title = "Detected visit"
+            coordinator.detected.coordinate = .init(latitude: visit.latitude, longitude: visit.longitude)
+        }
+        coordinator.resetLocation = resetLocation
+        coordinator.recenter(map)
+        coordinator.refreshCircle(map)
+        return map
+    }
+    func updateUIView(_ map: MKMapView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.parent = self
+        guard !coordinator.dragging else { return }
+        let coordinate = CLLocationCoordinate2D(latitude: circle.latitude, longitude: circle.longitude)
+        if coordinator.pin.coordinate.latitude != coordinate.latitude || coordinator.pin.coordinate.longitude != coordinate.longitude {
+            coordinator.pin.coordinate = coordinate
+        }
+        coordinator.refreshCircle(map)
+        if coordinator.resetLocation != resetLocation {
+            coordinator.resetLocation = resetLocation
+            coordinator.recenter(map)
+        }
+    }
+    static func dismantleUIView(_ map: MKMapView, coordinator: Coordinator) { map.delegate = nil }
+
+    final class Coordinator: NSObject, MKMapViewDelegate {
+        var parent: PlacePinMap
+        let pin = MKPointAnnotation()
+        let detected = MKPointAnnotation()
+        var overlay: MKCircle?
+        var dragging = false
+        var resetLocation: UUID?
+        init(_ parent: PlacePinMap) { self.parent = parent }
+        func recenter(_ map: MKMapView) {
+            map.setRegion(MKCoordinateRegion(center: pin.coordinate,
+                latitudinalMeters: max(500, parent.circle.radius * 4),
+                longitudinalMeters: max(500, parent.circle.radius * 4)), animated: false)
+        }
+        func refreshCircle(_ map: MKMapView) {
+            let circle = parent.circle
+            if overlay?.coordinate.latitude != circle.latitude || overlay?.coordinate.longitude != circle.longitude || overlay?.radius != circle.radius {
+                if let overlay { map.removeOverlay(overlay) }
+                let updated = MKCircle(center: .init(latitude: circle.latitude, longitude: circle.longitude), radius: circle.radius)
+                overlay = updated
+                map.addOverlay(updated)
+            }
+            let shouldShow = parent.detectedVisit.map { Matching.distance($0.latitude, $0.longitude, circle.latitude, circle.longitude) > 15 } ?? false
+            let showing = map.annotations.contains { $0 === detected }
+            if shouldShow && !showing { map.addAnnotation(detected) }
+            if !shouldShow && showing { map.removeAnnotation(detected) }
+        }
+        func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
+            if annotation === pin {
+                let view = MKMarkerAnnotationView(annotation: annotation, reuseIdentifier: nil)
+                view.markerTintColor = .systemTeal
+                view.glyphImage = UIImage(systemName: parent.isHome ? "house.fill" : "mappin")
+                view.isDraggable = true
+                view.titleVisibility = .visible
+                view.displayPriority = .required
+                view.accessibilityLabel = "\(parent.name) location pin"
+                view.accessibilityHint = "Touch and hold, then drag to move this place."
+                return view
+            }
+            let view = MKAnnotationView(annotation: annotation, reuseIdentifier: nil)
+            let configuration = UIImage.SymbolConfiguration(pointSize: 12, weight: .bold)
+            view.image = UIImage(systemName: "circle.inset.filled", withConfiguration: configuration)?.withTintColor(.systemBlue, renderingMode: .alwaysOriginal)
+            view.accessibilityLabel = "Detected visit"
+            return view
+        }
+        func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
+            guard let circle = overlay as? MKCircle else { return MKOverlayRenderer(overlay: overlay) }
+            let renderer = MKCircleRenderer(circle: circle)
+            renderer.fillColor = UIColor.systemTeal.withAlphaComponent(0.18)
+            renderer.strokeColor = .systemTeal
+            renderer.lineWidth = 2
+            return renderer
+        }
+        func mapView(_ mapView: MKMapView, annotationView view: MKAnnotationView,
+                     didChange newState: MKAnnotationView.DragState, fromOldState oldState: MKAnnotationView.DragState) {
+            guard view.annotation === pin else { return }
+            switch newState {
+            case .starting:
+                dragging = true
+                UISelectionFeedbackGenerator().selectionChanged()
+            case .ending:
+                dragging = false
+                var updated = parent.circle
+                updated.latitude = pin.coordinate.latitude
+                updated.longitude = pin.coordinate.longitude
+                parent.circle = updated
+                refreshCircle(mapView)
+                view.setDragState(.none, animated: true)
+            case .canceling:
+                dragging = false
+                pin.coordinate = .init(latitude: parent.circle.latitude, longitude: parent.circle.longitude)
+                view.setDragState(.none, animated: true)
+            default: break
+            }
+        }
     }
 }

@@ -246,9 +246,16 @@ struct AppleGeocoder: VisitGeocoder {
             catch { log("Visit notification could not be scheduled: \(error.localizedDescription)") }
         }
     }
-    func assignHome(visitID: UUID) {
+    @discardableResult func assignHome(visitID: UUID, circle: PlaceCircle? = nil) -> Bool {
         var updated = data
-        if HomePlace.assign(visitID: visitID, in: &updated) { data = updated; persist() }
+        if let circle, HomePlace.current(in: updated.places) == nil,
+           let visit = updated.visits.first(where: { $0.id == visitID }),
+           case .assigned(let placeID) = Matching.place(visit, in: updated.places) {
+            guard PlaceNaming.saveCircle(circle, placeID: placeID, visits: &updated.visits, places: &updated.places) else { return false }
+        }
+        guard HomePlace.assign(visitID: visitID, circle: circle, in: &updated) else { return false }
+        data = updated; persist()
+        return persistenceError == nil
     }
     private func finishFirstLaunch() {
         let defaults = UserDefaults.standard

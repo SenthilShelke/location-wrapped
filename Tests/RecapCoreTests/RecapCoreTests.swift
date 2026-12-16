@@ -2,6 +2,85 @@ import XCTest
 @testable import RecapCore
 final class RecapCoreTests: XCTestCase {
     let start = ISO8601DateFormatter().date(from: "2026-11-01T00:00:00Z")!
+    func testCustomPlaceUsesConfirmedCentreWithoutMovingDetectedVisit() throws {
+        let visit = Visit(latitude: 43, longitude: -80, accuracy: 20, arrival: start, departure: start.addingTimeInterval(3600), geography: Geography(city: "Waterloo", region: "ON", country: "Canada"))
+        var visits = [visit], places: [SavedPlace] = []
+        let circle = PlaceCircle(latitude: 43.001, longitude: -80.002, radius: 75)
+        guard case .saved(let id) = PlaceNaming.saveCustom(name: "Home", visitID: visit.id, radius: 150, circle: circle, visits: &visits, places: &places) else { return XCTFail("Expected saved Home") }
+        XCTAssertEqual(places.count, 1)
+        XCTAssertEqual(PlaceCircle(places[0]), circle)
+        XCTAssertEqual(visits[0].manualPlaceID, id)
+        XCTAssertEqual(visits[0].latitude, visit.latitude)
+        XCTAssertEqual(visits[0].longitude, visit.longitude)
+        XCTAssertEqual(visits[0].arrival, visit.arrival)
+        XCTAssertEqual(visits[0].departure, visit.departure)
+        XCTAssertEqual(visits[0].geography, visit.geography)
+    }
+    func testEditingCentrePreservesPlaceIdentityMetadataAndPreviouslyMatchedVisits() {
+        let place = SavedPlace(name: "Home", latitude: 43, longitude: -80, radius: 150, applePlaceID: "apple-home", tags: ["Family"], isHome: true)
+        let automatic = Visit(latitude: 43, longitude: -80, accuracy: 5, arrival: start)
+        var explicit = automatic; explicit.id = UUID(); explicit.manualPlaceID = place.id
+        var unrelated = automatic; unrelated.id = UUID(); unrelated.latitude = 44
+        var visits = [automatic, explicit, unrelated], places = [place]
+        let circle = PlaceCircle(latitude: 43.01, longitude: -80.01, radius: 50)
+        XCTAssertTrue(PlaceNaming.saveCircle(circle, placeID: place.id, visits: &visits, places: &places))
+        XCTAssertEqual(places.count, 1)
+        XCTAssertEqual(places[0].id, place.id)
+        XCTAssertEqual(places[0].name, place.name)
+        XCTAssertEqual(places[0].tags, place.tags)
+        XCTAssertEqual(places[0].applePlaceID, place.applePlaceID)
+        XCTAssertEqual(places[0].isHome, true)
+        XCTAssertEqual(PlaceCircle(places[0]), circle)
+        XCTAssertEqual(Matching.place(visits[0], in: places), .assigned(place.id))
+        XCTAssertEqual(Matching.place(visits[1], in: places), .assigned(place.id))
+        XCTAssertNil(visits[2].manualPlaceID)
+        XCTAssertEqual(visits[0].latitude, automatic.latitude)
+        XCTAssertEqual(visits[0].longitude, automatic.longitude)
+        let future = Visit(latitude: circle.latitude, longitude: circle.longitude, accuracy: 5, arrival: start.addingTimeInterval(86400))
+        XCTAssertEqual(Matching.place(future, in: places), .assigned(place.id))
+        XCTAssertEqual(PlaceCircle(places[0]), circle)
+    }
+    func testInvalidCircleEditIsAtomic() throws {
+        let place = SavedPlace(name: "Place", latitude: 43, longitude: -80, radius: 150)
+        var visits = [Visit(latitude: 43, longitude: -80, accuracy: 5, arrival: start)], places = [place]
+        let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys
+        let beforeVisits = try encoder.encode(visits), beforePlaces = try encoder.encode(places)
+        for circle in [PlaceCircle(latitude: .nan, longitude: 0, radius: 150), PlaceCircle(latitude: 91, longitude: 0, radius: 150), PlaceCircle(latitude: 0, longitude: .infinity, radius: 150), PlaceCircle(latitude: 0, longitude: 181, radius: 150), PlaceCircle(latitude: 0, longitude: 0, radius: 24)] {
+            XCTAssertFalse(PlaceNaming.saveCircle(circle, placeID: place.id, visits: &visits, places: &places))
+        }
+        XCTAssertEqual(try encoder.encode(visits), beforeVisits)
+        XCTAssertEqual(try encoder.encode(places), beforePlaces)
+    }
+    func testNewSuggestedPlaceUsesConfirmedCentreButReuseKeepsSavedCircle() {
+        var visits = [Visit(latitude: 43, longitude: -80, accuracy: 5, arrival: start)], places: [SavedPlace] = []
+        let suggestion = PlaceSuggestion(name: "Station", address: "Station", latitude: 43.001, longitude: -80.001, distance: 100, applePlaceID: "station")
+        let chosen = PlaceCircle(latitude: 43.002, longitude: -80.002, radius: 125)
+        XCTAssertTrue(PlaceSuggestions.confirm(suggestion, visitID: visits[0].id, radius: 150, circle: chosen, visits: &visits, places: &places))
+        let id = places[0].id
+        XCTAssertEqual(PlaceCircle(places[0]), chosen)
+        let another = Visit(latitude: 43.1, longitude: -80.1, accuracy: 5, arrival: start.addingTimeInterval(86400))
+        visits.append(another)
+        XCTAssertTrue(PlaceSuggestions.confirm(suggestion, visitID: another.id, radius: 500, circle: PlaceCircle(latitude: 44, longitude: -79, radius: 500), visits: &visits, places: &places))
+        XCTAssertEqual(places.count, 1)
+        XCTAssertEqual(places[0].id, id)
+        XCTAssertEqual(PlaceCircle(places[0]), chosen)
+        XCTAssertEqual(visits.last?.manualPlaceID, id)
+    }
+    func testHomeConfirmationUsesChosenCircleAndLaterAssignmentsKeepItStable() {
+        let visit = Visit(latitude: 43, longitude: -80, accuracy: 5, arrival: start)
+        var archive = Archive(visits: [visit])
+        let chosen = PlaceCircle(latitude: 43.001, longitude: -80.001, radius: 100)
+        XCTAssertTrue(HomePlace.assign(visitID: visit.id, circle: chosen, in: &archive))
+        let id = archive.places[0].id
+        XCTAssertEqual(PlaceCircle(archive.places[0]), chosen)
+        var later = visit; later.id = UUID(); later.latitude = 43.002
+        archive.visits.append(later)
+        XCTAssertTrue(HomePlace.assign(visitID: later.id, circle: PlaceCircle(latitude: 44, longitude: -79, radius: 900), in: &archive))
+        XCTAssertEqual(archive.places.count, 1)
+        XCTAssertEqual(archive.places[0].id, id)
+        XCTAssertEqual(PlaceCircle(archive.places[0]), chosen)
+        XCTAssertEqual(archive.visits.last?.manualPlaceID, id)
+    }
     func testHomeMigrationPreservesPlaceAndVisitIdentity() throws {
         var a = Archive()
         let home = SavedPlace(name: " HOME ", latitude: 43, longitude: -80, radius: 250, tags: ["Family"])
